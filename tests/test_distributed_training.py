@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
 from fsg_rl.distributed_training import (
@@ -81,6 +83,7 @@ class DistributedTrainingTests(unittest.TestCase):
 
         class FakeParameter:
             requires_grad = True
+            device = SimpleNamespace(type="cpu")
 
             def __init__(self, value):
                 self.grad = FakeGradient(value)
@@ -100,6 +103,10 @@ class DistributedTrainingTests(unittest.TestCase):
 
             def __init__(self):
                 self.calls = []
+                self.barrier_calls = []
+
+            def monitored_barrier(self, *, group, timeout, wait_all_ranks):
+                self.barrier_calls.append((group, timeout, wait_all_ranks))
 
             def all_reduce(self, gradient, *, op):
                 self.calls.append((gradient, op))
@@ -110,13 +117,21 @@ class DistributedTrainingTests(unittest.TestCase):
 
         trainer = object.__new__(GRPOTrainer)
         trainer.distributed = True
+        trainer.distributed_rank = 0
         trainer.distributed_world_size = 6
+        trainer.checkpoint_group = object()
+        trainer.rank_ready_timeout = 30
+        trainer.update_count = 0
         trainer.torch = FakeTorch()
         parameters = [FakeParameter(12.0), FakeParameter(6.0)]
         trainer.model = FakeModel(parameters)
 
         trainer._synchronize_gradients()
 
+        self.assertEqual(
+            trainer.torch.distributed.barrier_calls,
+            [(trainer.checkpoint_group, timedelta(seconds=30), True)],
+        )
         self.assertEqual([parameter.grad.value for parameter in parameters], [2.0, 1.0])
         self.assertEqual(
             [op for _, op in trainer.torch.distributed.calls],
