@@ -1,9 +1,16 @@
-"""In-process span-aware GRPO updates for the local Transformers policy."""
+
 
 from __future__ import annotations
 
 import math
+from datetime import timedelta
+import faulthandler
+import json
+import os
 from pathlib import Path
+import shutil
+import tempfile
+import time
 from typing import Any, Dict, Iterator, List, Sequence, Tuple
 
 from .rollout import TransformersPolicy
@@ -11,12 +18,12 @@ from .schemas import PolicyRollout, RewardRecord
 
 
 class GRPOTrainer:
-    """Runs clipped policy updates with function-span token advantages.
 
-    The rollout-wide reward is assigned to untagged completion tokens. Tokens
-    inside a function tag receive that node's group-normalized span reward.
-    Prompt and padding tokens are always masked from the loss.
-    """
+
+
+
+
+
 
     def __init__(self, config: Dict[str, Any], policy: TransformersPolicy):
         if not policy.trainable:
@@ -31,6 +38,9 @@ class GRPOTrainer:
         self.model = policy.model
         self.tokenizer = policy.tokenizer
         self.config = config.get("grpo", {})
+        self.advantage_mode = self.config.get("advantage_mode", "span")
+        if self.advantage_mode not in {"span", "sequence"}:
+            raise ValueError(f"Unsupported advantage mode: {self.advantage_mode!r}")
         self.training_config = config.get("training", {})
         self.epsilon = float(self.config.get("epsilon", 0.2))
         self.beta_kl = float(self.config.get("beta_kl", 0.01))
@@ -42,6 +52,15 @@ class GRPOTrainer:
             raise ValueError(
                 "GRPO requires training.lora_dropout=0 so old/new policy ratios are deterministic"
             )
+        for module in self.model.modules():
+            dropout_layers = getattr(module, "lora_dropout", None)
+            if isinstance(dropout_layers, torch.nn.ModuleDict):
+                for dropout in dropout_layers.values():
+                    if isinstance(dropout, torch.nn.Dropout):
+                        dropout.p = 0.0
+        for adapter_config in getattr(self.model, "peft_config", {}).values():
+            if hasattr(adapter_config, "lora_dropout"):
+                adapter_config.lora_dropout = 0.0
 
         parameters = [parameter for parameter in self.model.parameters() if parameter.requires_grad]
         if not parameters:
@@ -73,6 +92,17 @@ class GRPOTrainer:
         self.distributed_world_size = (
             torch.distributed.get_world_size() if self.distributed else 1
         )
+        self.checkpoint_group = None
+        self.last_rank_wait_seconds = 0.0
+        self.rank_ready_timeout = int(self.training_config.get("rank_ready_timeout_seconds", 1800))
+        if self.distributed:
+
+            self.checkpoint_group = torch.distributed.new_group(
+                backend="gloo",
+                timeout=timedelta(seconds=max(self.rank_ready_timeout, int(
+                    self.training_config.get("checkpoint_timeout_seconds", 1800)
+                ))),
+            )
         if self.beta_kl > 0 and policy.reference_policy_description == "unavailable":
             raise ValueError(
                 "beta_kl > 0 requires a fixed reference adapter or base reference policy"
@@ -94,6 +124,22 @@ class GRPOTrainer:
         rollouts: List[PolicyRollout],
         reward_records: List[RewardRecord],
     ) -> Dict[str, Any]:
+        faulthandler.dump_traceback_later(180, repeat=True)
+        try:
+            return self._update(rollouts, reward_records)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+
+    def _phase(self, name: str, **details: Any) -> None:
+        print(json.dumps({"event": "grpo_phase", "phase": name,
+                          "rank": self.distributed_rank, "update": self.update_count + 1,
+                          "time": time.time(), **details}), flush=True)
+
+    def _update(
+        self,
+        rollouts: List[PolicyRollout],
+        reward_records: List[RewardRecord],
+    ) -> Dict[str, Any]:
         if len(rollouts) != len(reward_records) or len(rollouts) < 2:
             raise ValueError("GRPO requires at least two aligned rollouts and reward records")
         for rollout in rollouts:
@@ -104,10 +150,14 @@ class GRPOTrainer:
         total_tokens = sum(len(rollout.completion_token_ids) for rollout in rollouts)
 
         self.model.eval()
+        self._phase("old_log_probs", problem_ids=[r.problem_id for r in rollouts],
+                    prompt_tokens=[len(r.prompt_token_ids) for r in rollouts],
+                    completion_tokens=[len(r.completion_token_ids) for r in rollouts])
         with self.torch.no_grad():
             old_log_probs = [self._all_completion_log_probs(rollout).cpu() for rollout in rollouts]
             reference_log_probs = None
             if self.beta_kl > 0:
+                self._phase("reference_log_probs")
                 with self.policy.reference_adapter_context():
                     reference_log_probs = [
                         self._all_completion_log_probs(rollout).cpu() for rollout in rollouts
@@ -123,6 +173,7 @@ class GRPOTrainer:
             epoch_policy_objective = 0.0
             epoch_kl = 0.0
             for row, rollout in enumerate(rollouts):
+                self._phase("backward_rollout", rollout=row + 1)
                 for start, end, new_log_probs in self._iter_completion_log_prob_chunks(rollout):
                     device = new_log_probs.device
                     old_chunk = old_log_probs[row][start:end].to(device)
@@ -160,6 +211,7 @@ class GRPOTrainer:
                 self.max_grad_norm,
             )
             self.optimizer.step()
+            self._phase("optimizer_step_complete")
 
             losses.append(epoch_loss)
             policy_objectives.append(epoch_policy_objective / max(1, total_tokens))
@@ -180,20 +232,32 @@ class GRPOTrainer:
             "beta_kl": self.beta_kl,
             "grad_norm": float(grad_norm.detach().cpu()) if hasattr(grad_norm, "detach") else float(grad_norm),
             "checkpoint": str(checkpoint) if checkpoint else None,
+            "rank_wait_seconds": self.last_rank_wait_seconds,
         }
 
     def save_final(self) -> Path:
         output_dir = Path(str(self.training_config.get("output_dir", "outputs/policy"))).expanduser()
         final_dir = output_dir / "final"
-        if self.distributed_rank == 0:
-            self._save(final_dir)
-        if self.distributed:
-            self.torch.distributed.barrier()
+        self._save_checkpoint(final_dir)
         return final_dir
 
     def _synchronize_gradients(self) -> None:
         if not self.distributed:
             return
+
+
+        device = _model_input_device(self.model)
+        if device.type == "cuda":
+            self.torch.cuda.synchronize(device)
+        started = time.monotonic()
+        self._phase("waiting_for_ranks")
+        self.torch.distributed.monitored_barrier(
+            group=self.checkpoint_group,
+            timeout=timedelta(seconds=self.rank_ready_timeout),
+            wait_all_ranks=True,
+        )
+        self.last_rank_wait_seconds = time.monotonic() - started
+        self._phase("gradient_all_reduce", wait_seconds=self.last_rank_wait_seconds)
         for parameter in self.model.parameters():
             if not parameter.requires_grad:
                 continue
@@ -227,7 +291,11 @@ class GRPOTrainer:
                 dtype=torch.float32,
             )
 
-            for node_id, token_range in rollout.span_token_ranges.items():
+            token_ranges = (
+                rollout.span_token_ranges
+                if self.advantage_mode == "span" else {}
+            )
+            for node_id, token_range in token_ranges.items():
                 if node_id not in span_advantages or len(token_range) != 2:
                     continue
                 start, end = token_range
@@ -250,12 +318,12 @@ class GRPOTrainer:
         self,
         rollout: PolicyRollout,
     ) -> Iterator[Tuple[int, int, Any]]:
-        """Score only a small completion slice at a time.
 
-        Qwen3.5 has a roughly 248k vocabulary. Passing logits_to_keep avoids
-        materializing prompt logits, while chunking bounds completion-logit
-        memory independently of rollout group size.
-        """
+
+
+
+
+
 
         torch = self.torch
         device = _model_input_device(self.model)
@@ -292,20 +360,88 @@ class GRPOTrainer:
             return None
         output_dir = Path(str(self.training_config.get("output_dir", "outputs/policy"))).expanduser()
         checkpoint = output_dir / f"checkpoint-{self.update_count}"
-        if self.distributed_rank == 0:
-            self._save(checkpoint)
-        if self.distributed:
-            self.torch.distributed.barrier()
+        self._save_checkpoint(checkpoint)
         return checkpoint
 
+    def _save_checkpoint(self, path: Path) -> None:
+        faulthandler.dump_traceback_later(120, repeat=True)
+        try:
+            self._save_and_notify(path)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+
+    def _save_and_notify(self, path: Path) -> None:
+        outcome = [None]
+        error = None
+        if self.distributed_rank == 0:
+            try:
+                self._save(path)
+            except Exception as exc:
+                error = exc
+                outcome[0] = f"{type(exc).__name__}: {exc}"
+        if self.distributed:
+            self.torch.distributed.broadcast_object_list(
+                outcome, src=0, group=self.checkpoint_group,
+                device=self.torch.device("cpu"),
+            )
+        if outcome[0] is not None:
+            raise RuntimeError(f"Checkpoint save failed: {outcome[0]}") from error
+
     def _save(self, path: Path) -> None:
-        path.mkdir(parents=True, exist_ok=True)
-        save_kwargs = {}
-        if self.policy.reference_adapter_name and self.policy.policy_adapter_name:
-            save_kwargs["selected_adapters"] = [self.policy.policy_adapter_name]
-        self.model.save_pretrained(path, **save_kwargs)
-        self.policy.processor.save_pretrained(path)
-        self.torch.save(self.optimizer.state_dict(), path / "optimizer.pt")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"Checkpoint already exists: {path}")
+        reservation = path.with_name(f".{path.name}.save-reservation")
+        reservation.mkdir()
+        staging = None
+        try:
+            (reservation / "owner.json").write_text(json.dumps({
+                "pid": os.getpid(), "time": time.time(), "target": str(path),
+            }) + "\n")
+            staging = Path(tempfile.mkdtemp(prefix=f".{path.name}.saving-", dir=path.parent))
+
+            def phase(name: str) -> None:
+                print(json.dumps({"event": "checkpoint_save", "phase": name,
+                                  "rank": self.distributed_rank, "time": time.time(),
+                                  "path": str(path), "staging": str(staging)}), flush=True)
+
+            save_kwargs = {}
+            if self.policy.reference_adapter_name and self.policy.policy_adapter_name:
+                save_kwargs["selected_adapters"] = [self.policy.policy_adapter_name]
+            phase("adapter_start")
+            self.model.save_pretrained(staging, **save_kwargs)
+            phase("processor_start")
+            self.policy.processor.save_pretrained(staging)
+            phase("optimizer_to_cpu")
+            state = _cpu_checkpoint_state(self.optimizer.state_dict(), self.torch)
+            phase("optimizer_write")
+            with (staging / "optimizer.pt").open("xb", buffering=8 * 1024 * 1024) as stream:
+                self.torch.save(state, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            del state
+            phase("publish")
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"Checkpoint appeared during save: {path}")
+            staging.rename(path)
+        finally:
+            if staging is not None and staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            (reservation / "owner.json").unlink(missing_ok=True)
+            reservation.rmdir()
+        phase("complete")
+
+
+def _cpu_checkpoint_state(value: Any, torch: Any) -> Any:
+    if torch.is_tensor(value):
+        return value.detach().cpu()
+    if isinstance(value, dict):
+        return {key: _cpu_checkpoint_state(item, torch) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_cpu_checkpoint_state(item, torch) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_cpu_checkpoint_state(item, torch) for item in value)
+    return value
 
 
 def _model_input_device(model: Any) -> Any:

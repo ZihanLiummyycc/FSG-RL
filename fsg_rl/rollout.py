@@ -86,6 +86,8 @@ class TransformersPolicy:
             "low_cpu_mem_usage": True,
             "trust_remote_code": bool(self.policy_config.get("trust_remote_code", False)),
         }
+        if self.policy_config.get("revision"):
+            load_kwargs["revision"] = self.policy_config["revision"]
         quantization = str(self.policy_config.get("quantization", "none"))
         if quantization == "4bit":
             try:
@@ -104,6 +106,7 @@ class TransformersPolicy:
         processor = AutoProcessor.from_pretrained(
             self.model_name_or_path,
             trust_remote_code=load_kwargs["trust_remote_code"],
+            **({"revision": load_kwargs["revision"]} if "revision" in load_kwargs else {}),
         )
         try:
             model = AutoModelForMultimodalLM.from_pretrained(
@@ -155,6 +158,8 @@ class TransformersPolicy:
             model,
             adapter_path,
             is_trainable=self.trainable,
+            **({"revision": self.policy_config["adapter_revision"]}
+               if self.policy_config.get("adapter_revision") else {}),
         )
         self.policy_adapter_name = "default"
         if self.trainable and float(self.config.get("grpo", {}).get("beta_kl", 0.0)) > 0:
@@ -164,10 +169,14 @@ class TransformersPolicy:
             if not reference_path:
                 raise ValueError("GRPO KL reference adapter path cannot be empty")
             self.reference_adapter_name = "fsg_reference"
+            reference_revision = self.policy_config.get("reference_adapter_revision")
+            if not reference_revision and reference_path == adapter_path:
+                reference_revision = self.policy_config.get("adapter_revision")
             model.load_adapter(
                 reference_path,
                 adapter_name=self.reference_adapter_name,
                 is_trainable=False,
+                **({"revision": reference_revision} if reference_revision else {}),
             )
             model.set_adapter(self.policy_adapter_name)
             _set_adapter_requires_grad(model, self.reference_adapter_name, False)
