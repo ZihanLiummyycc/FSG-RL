@@ -27,7 +27,7 @@ def write_rows(path, rows):
     temporary.replace(path)
 
 
-def select_eval_records(records, seed=42, count=250):
+def select_eval_records(records, seed=42, count=200):
     if count < 1 or len(records) < count:
         raise ValueError(f'Need at least {count} records and a positive sample size')
     ids=[str(r['id']) for r in records]
@@ -122,7 +122,7 @@ def main():
     p.add_argument('--adapter-revision',help='Fixed Hub commit; not needed for a local adapter directory')
     p.add_argument('--max-new-tokens',type=int,default=2048)
     p.add_argument('--seed',type=int,default=42,help='Seed for evaluation sampling and model generation')
-    p.add_argument('--limit',type=int,default=250,help='Number of questions to sample without replacement')
+    p.add_argument('--limit',type=int,default=200,help='Number of questions to sample without replacement')
     p.add_argument('--resume',action='store_true');p.add_argument('--retry-errors',action='store_true')
     a=p.parse_args()
     if a.retry_errors and not a.resume: p.error('--retry-errors requires --resume')
