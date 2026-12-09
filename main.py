@@ -1,9 +1,11 @@
-#!/usr/bin/env python3
-"""Run FSG-RL training or inference with real model backends."""
+
+
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.util
 import json
 import time
 from pathlib import Path
@@ -54,9 +56,29 @@ def run(
 ) -> Dict[str, Any]:
     distributed = distributed or DistributedContext()
     validate_config(config, mode)
+    experiment = config.get("experiment", {})
+    if mode == "train" and experiment:
+        expected_world_size = int(experiment.get("world_size", distributed.world_size))
+        if distributed.world_size != expected_world_size:
+            raise ValueError(f"Matched experiment requires world_size={expected_world_size}")
+        trajectory = config.get("output", {}).get("trajectory_path")
+        if trajectory and Path(trajectory).exists():
+            raise FileExistsError(f"Refusing to overwrite experiment trajectory: {trajectory}")
+        if importlib.util.find_spec("sympy") is None:
+            raise RuntimeError("Matched experiments require sympy for mathematical answer equivalence")
+        expected_data_hash = experiment.get("data_sha256")
+        if expected_data_hash:
+            data_path = Path(config["dataset"]["algorithm_problem_dataset_path"])
+            if hashlib.sha256(data_path.read_bytes()).hexdigest() != expected_data_hash:
+                raise ValueError("Training data changed after preparing the matched experiment")
     started = time.monotonic()
     all_problems = load_dataset(config)
     indexed_problems, dropped_problems = shard_indexed(all_problems, distributed)
+    if experiment.get("input_protocol") == "question_only_v1":
+        from fsg_rl.question_only import run_question_only
+
+        return run_question_only(config, mode, indexed_problems, dropped_problems,
+                                 distributed, len(all_problems))
     memory = MemoryBank(config)
     executor = ToolExecutor(config)
     verifier = Verifier(config)
