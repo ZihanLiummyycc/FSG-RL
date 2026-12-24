@@ -9,9 +9,10 @@ import json
 import os
 from pathlib import Path
 import threading
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, List
 
 from fsg_rl.api_client import ChatAPIConfig, OpenAICompatibleChatClient
+from fsg_rl.datasets import read_jsonl, write_jsonl
 from fsg_rl.tool_execution import ToolExecutor
 from fsg_rl.verifier_bundle import (
     VerifierBundleRejected,
@@ -50,16 +51,16 @@ def main() -> None:
             "limits and symbolic timeouts run safely on the main thread"
         )
 
-    candidates = _read_jsonl(Path(args.input))
-    masters = {row["id"]: row for row in _read_jsonl(Path(args.teacher_master))}
+    candidates = read_jsonl(Path(args.input))
+    masters = {row["id"]: row for row in read_jsonl(Path(args.teacher_master))}
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     accepted_path = output_dir / "hidden_verifier_teacher_accepted.jsonl"
     rejected_path = output_dir / "hidden_verifier_teacher_rejected.jsonl"
     failed_path = output_dir / "hidden_verifier_teacher_failed.jsonl"
 
-    accepted = {row["id"]: row for row in _read_jsonl(accepted_path)}
-    rejected = {row["id"]: row for row in _read_jsonl(rejected_path)}
+    accepted = {row["id"]: row for row in read_jsonl(accepted_path, missing_ok=True)}
+    rejected = {row["id"]: row for row in read_jsonl(rejected_path, missing_ok=True)}
     completed_ids = set(accepted) | set(rejected)
     pending = [row for row in candidates if row["id"] not in completed_ids]
     if args.limit is not None:
@@ -193,9 +194,9 @@ def main() -> None:
                             }
                         )
                     processed += 1
-        _write_jsonl(accepted_path, sorted(accepted.values(), key=lambda row: row["id"]))
-        _write_jsonl(rejected_path, sorted(rejected.values(), key=lambda row: row["id"]))
-        _write_jsonl(failed_path, failures)
+        write_jsonl(accepted_path, sorted(accepted.values(), key=lambda row: row["id"]))
+        write_jsonl(rejected_path, sorted(rejected.values(), key=lambda row: row["id"]))
+        write_jsonl(failed_path, failures)
         print(
             f"processed={processed}/{len(pending)} accepted={len(accepted)} "
             f"rejected={len(rejected)} failed={len(failures)}",
@@ -224,21 +225,6 @@ def main() -> None:
         encoding="utf-8",
     )
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    if not path.is_file():
-        return []
-    with path.open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 if __name__ == "__main__":

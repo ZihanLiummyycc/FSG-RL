@@ -13,6 +13,9 @@ from pathlib import Path
 EXPECTED_ROWS = 400
 FORBIDDEN_GRAPH_KEYS = {
     "gold_answer", "answer", "target_call", "tests", "expected",
+    "expected_value", "expected_values", "formula", "values",
+    "reference_code", "mutant_code", "reference_solution", "tagged_solution",
+    "verifier_implementations",
     "reference_implementation", "mutant_implementation", "hidden_tests",
     "verification_graph", "verifier_annotation", "verifier_execution_audit",
 }
