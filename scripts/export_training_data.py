@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -15,14 +14,6 @@ PRIVATE_KEYS = {
     "reference_code", "mutant_code", "reference_solution", "tagged_solution",
     "reference_implementation", "mutant_implementation",
 }
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _strip_private(value: Any) -> Any:
@@ -74,8 +65,6 @@ def export(source: Path, output: Path, expected_rows: int) -> dict:
             stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     return {
         "records": len(rows),
-        "source_sha256": sha256(source),
-        "export_sha256": sha256(output),
         "annotation_audits_removed": True,
         "training_verification_graph_retained": True,
     }

@@ -42,12 +42,30 @@ class DistributedTrainingTests(unittest.TestCase):
                             patch.object(pipeline, "initialize_distributed", return_value=context),
                             patch.object(pipeline, "finalize_distributed"),
                             patch.object(pipeline, "load_dataset") as load,
-                            self.assertRaisesRegex(FileExistsError, "training output"),
+                            self.assertRaisesRegex(FileExistsError, "existing output"),
                         ):
                             pipeline.main()
                         load.assert_not_called()
                         self.assertEqual(existing.read_text(encoding="utf-8"), "previous run")
                         existing.unlink()
+
+    def test_inference_preserves_training_outputs(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "previous"
+            path.write_text("saved", encoding="utf-8")
+            for key in ("trajectory_path", "summary_path"):
+                with self.subTest(key=key), patch.object(pipeline, "validate_config"):
+                    with self.assertRaises(FileExistsError):
+                        pipeline.run({"output": {key: str(path)}}, "inference")
+                    self.assertEqual(path.read_text(encoding="utf-8"), "saved")
+
+    def test_empty_training_shard_fails_before_model_loading(self):
+        with (
+            patch.object(pipeline, "validate_config"),
+            patch.object(pipeline, "load_dataset", return_value=[object()]),
+            self.assertRaisesRegex(ValueError, "one problem per worker"),
+        ):
+            pipeline.run({}, "train", DistributedContext(True, 0, 0, 2))
 
     def test_two_way_shard_uses_all_866_rows(self):
         values = list(range(866))

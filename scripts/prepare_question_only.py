@@ -4,14 +4,12 @@ import argparse
 import json
 from pathlib import Path
 
-from fsg_rl.evaluation_provenance import sha256
+from fsg_rl.question_only import PROTOCOL
 from main import load_config
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Prepare a new question-only training run from an existing config; this does not reconstruct historical training."
-    )
+    parser = argparse.ArgumentParser(description="Prepare a question-only training run.")
     parser.add_argument("--base-config", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--adapter", required=True)
@@ -24,7 +22,7 @@ def main() -> None:
     if not args.adapter.strip():
         parser.error("--adapter must be nonempty")
     config = load_config(args.base_config.expanduser().resolve())
-    config["experiment"] = {"input_protocol": "question_only_v1", "data_sha256": sha256(data)}
+    config["experiment"] = {"input_protocol": PROTOCOL}
     config.setdefault("dataset", {})["algorithm_problem_dataset_path"] = str(data)
     adapter_path = Path(args.adapter).expanduser()
     adapter = str(adapter_path.resolve()) if adapter_path.exists() else args.adapter

@@ -1,6 +1,6 @@
 {
   "dataset": {
-    "algorithm_problem_dataset_path": "../data/grpo/teacher_hard60/hard60.jsonl",
+    "algorithm_problem_dataset_path": "../data/grpo_teacher_hard60.jsonl",
     "split": "train",
     "shuffle": true,
     "seed": 2609,

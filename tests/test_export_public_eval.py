@@ -1,6 +1,8 @@
 """Publication-boundary tests for the locked evaluation exporter."""
 
 import importlib.util
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,6 +14,28 @@ SPEC.loader.exec_module(MODULE)
 
 
 class PublicEvalExportTests(unittest.TestCase):
+    def test_export_requires_unique_locked_questions_and_never_overwrites(self):
+        rows = [
+            {
+                "id": f"omni_math_{i}" if i < 80 else f"medium_{i}",
+                "text": "Question", "split": "locked_test", "gold_answer": "42",
+                "metadata": {"do_not_train": True, "function_graph": {"nodes": []}},
+            }
+            for i in range(400)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "locked.jsonl"
+            output = Path(directory) / "public.jsonl"
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            report = MODULE.export(source, output)
+            self.assertEqual(report["family_counts"], {"medium": 320, "omni": 80})
+            self.assertNotIn("gold_answer", output.read_text())
+            with self.assertRaises(FileExistsError):
+                MODULE.export(source, output)
+            source.write_text(json.dumps(rows[0]) + "\n")
+            with self.assertRaisesRegex(ValueError, "400 unique"):
+                MODULE.export(source, Path(directory) / "incomplete.jsonl")
+
     def test_private_fields_are_excluded(self):
         source = {
             "id": "omni_math_example", "text": "Question", "source": "omni",
@@ -28,6 +52,9 @@ class PublicEvalExportTests(unittest.TestCase):
         self.assertNotIn("gold_answer", result)
         self.assertNotIn("verification_graph", str(result))
         self.assertNotIn("secret", str(result))
+        for field in ("source", "difficulty"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "scalar"):
+                MODULE.public_row({**source, field: {"gold_answer": "42"}})
 
     def test_private_key_inside_public_graph_is_rejected(self):
         source = {

@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 from typing import Any, Callable, Dict, Iterable, List, Sequence
+
+from fsg_rl.datasets import problem_id_suffix, sampling_key, write_jsonl
 
 
 MATH_CONFIGS = (
@@ -135,10 +136,10 @@ def main() -> None:
         group_key=lambda row: (row["source"], tuple(row["domain"])),
     )
 
-    _write_jsonl(output_dir / "medium_math_all.jsonl", selected)
+    write_jsonl(output_dir / "medium_math_all.jsonl", selected)
     for split, rows in partitions.items():
-        _write_jsonl(output_dir / f"medium_math_{split}.jsonl", rows)
-    _write_jsonl(output_dir / "medium_math_smoke.jsonl", smoke)
+        write_jsonl(output_dir / f"medium_math_{split}.jsonl", rows)
+    write_jsonl(output_dir / "medium_math_smoke.jsonl", smoke)
 
     manifest = {
         "seed": args.seed,
@@ -323,7 +324,7 @@ def balanced_select(
     for row in records:
         groups[group_key(row)].append(row)
     for rows in groups.values():
-        rows.sort(key=lambda row: _stable_hash(row["id"], seed))
+        rows.sort(key=lambda row: sampling_key(row["id"], seed))
     positions = {key: 0 for key in groups}
     selected = []
     while len(selected) < count:
@@ -357,7 +358,7 @@ def assign_internal_splits(
         by_source[row["source"]].append(dict(row))
     result = []
     for source, rows in by_source.items():
-        rows.sort(key=lambda row: _stable_hash(row["id"], seed))
+        rows.sort(key=lambda row: sampling_key(row["id"], seed))
         test_count = int(len(rows) * test_fraction + 0.5)
         validation_count = int(len(rows) * validation_fraction + 0.5)
         for index, row in enumerate(rows):
@@ -376,10 +377,9 @@ def deduplicate_records(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any
     seen = set()
     for row in records:
         normalized = re.sub(r"\W+", "", row["problem"].lower())
-        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-        if digest in seen:
+        if normalized in seen:
             continue
-        seen.add(digest)
+        seen.add(normalized)
         result.append(dict(row))
     return result
 
@@ -394,10 +394,9 @@ def _canonical_record(
     difficulty: int,
     source_metadata: Dict[str, Any],
 ) -> Dict[str, Any]:
-    problem_hash = hashlib.sha256(problem.encode("utf-8")).hexdigest()
     source_slug = re.sub(r"[^a-z0-9]+", "_", source.lower()).strip("_")
     return {
-        "id": f"medium_{source_slug}_{problem_hash[:16]}",
+        "id": f"medium_{source_slug}_{problem_id_suffix(problem)}",
         "problem": problem,
         "reference_solution": reference_solution,
         "gold_answer": gold_answer,
@@ -405,7 +404,6 @@ def _canonical_record(
         "difficulty": difficulty,
         "source": source,
         "source_split": "train",
-        "problem_sha256": problem_hash,
         "source_metadata": source_metadata,
     }
 
@@ -426,18 +424,6 @@ def _validate_fractions(validation_fraction: float, test_fraction: float) -> Non
         raise ValueError("split fractions must be non-negative")
     if validation_fraction + test_fraction >= 1:
         raise ValueError("validation_fraction + test_fraction must be below one")
-
-
-def _stable_hash(value: str, seed: int) -> str:
-    return hashlib.sha256(f"{seed}:{value}".encode("utf-8")).hexdigest()
-
-
-def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 def _write_json(path: Path, value: Dict[str, Any]) -> None:

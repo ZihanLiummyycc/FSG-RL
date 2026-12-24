@@ -214,7 +214,7 @@ class LockedEvalTests(unittest.TestCase):
         for backend in ("docker", "local_limited"):
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as directory:
                 data = Path(directory) / "rows.jsonl"
-                data.write_text('{"id":"a"}\n', encoding="utf-8")
+                data.write_text(json.dumps(_accepted("a", source="fixture")), encoding="utf-8")
                 argv = [
                     "evaluate_executable_sft.py", "--data", str(data),
                     "--adapter", "model=path", "--output-dir", directory,
@@ -231,6 +231,45 @@ class LockedEvalTests(unittest.TestCase):
                 self.assertEqual(sandbox["backend"], backend)
                 self.assertIs(sandbox["allow_unsafe_subprocess"], backend == "local_limited")
 
+    def test_public_inputs_fail_before_model_loading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / "public.jsonl"
+            row = {"id": "a", "text": "Test", "function_graph": _graph("a", hidden=False)}
+            data.write_text(json.dumps(row), encoding="utf-8")
+            argv = ["eval", "--data", str(data), "--adapter", "a=model", "--output-dir", directory]
+            with (
+                patch("sys.argv", argv),
+                patch.object(evaluate, "TransformersPolicy") as policy,
+                self.assertRaisesRegex(ValueError, "private scoring data"),
+            ):
+                evaluate.main()
+            policy.assert_not_called()
+
+    def test_resume_checks_adapter_settings_and_input_before_loading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / "private.jsonl"
+            row = _accepted("a", source="fixture")
+            data.write_text(json.dumps(row), encoding="utf-8")
+            argv = ["eval", "--data", str(data), "--output-dir", directory, "--adapter", "a=model"]
+            with (
+                patch("sys.argv", argv),
+                patch.object(evaluate, "_evaluate_adapter", side_effect=RuntimeError("stop")),
+                self.assertRaisesRegex(RuntimeError, "stop"),
+            ):
+                evaluate.main()
+            for args in (argv[:-1] + ["a=other"], argv + ["--seed", "5"], argv):
+                if args == argv:
+                    row["text"] = "Changed input"
+                    data.write_text(json.dumps(row), encoding="utf-8")
+                with (
+                    self.subTest(args=args),
+                    patch("sys.argv", args + ["--resume"]),
+                    patch.object(evaluate, "_evaluate_adapter") as run,
+                    self.assertRaisesRegex(ValueError, "settings or inputs changed"),
+                ):
+                    evaluate.main()
+                run.assert_not_called()
+
     def test_resume_rejects_mixed_execution_backends_including_legacy_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "results.jsonl"
@@ -238,9 +277,7 @@ class LockedEvalTests(unittest.TestCase):
                 row = {"id": "a", "adapter": "model", **fields}
                 path.write_text(json.dumps(row) + "\n", encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "backend mismatch"):
-                    evaluate._load_resumable_results(
-                        path, label="model", expected_ids={"a"}, retry_errors=False, backend="docker",
-                    )
+                    evaluate.saved_rows(path, ["a"], adapter="model", execution_backend="docker")
 
     def test_resume_loader_rejects_adapter_mismatch_and_retries_errors(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -252,22 +289,10 @@ class LockedEvalTests(unittest.TestCase):
                 + "\n",
                 encoding="utf-8",
             )
-            loaded = evaluate._load_resumable_results(
-                path,
-                label="model",
-                expected_ids={"a"},
-                retry_errors=True,
-                backend="local_limited",
-            )
+            loaded = evaluate.saved_rows(path, ["a"], adapter="model", retry_errors=True)
             self.assertEqual(loaded, {})
             with self.assertRaisesRegex(ValueError, "adapter mismatch"):
-                evaluate._load_resumable_results(
-                    path,
-                    label="other",
-                    expected_ids={"a"},
-                    retry_errors=False,
-                    backend="local_limited",
-                )
+                evaluate.saved_rows(path, ["a"], adapter="other")
 
 
 if __name__ == "__main__":

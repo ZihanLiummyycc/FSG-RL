@@ -1,10 +1,10 @@
 {
   "sft_data": {
     "train_files": [
-      "../data/code_sft/code_sft_mixed_train.jsonl"
+      "../data/sft_stage2_mixed_train.jsonl"
     ],
     "validation_files": [
-      "../data/code_sft/code_sft_validation_17.jsonl"
+      "../data/sft_stage2_validation.jsonl"
     ]
   },
   "policy": {

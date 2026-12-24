@@ -1,9 +1,28 @@
-# Dataset release and provenance
+# Data guide
 
-The FSG-RL data release includes the SFT training records, the 866-problem main GRPO training split, its 60-problem teacher-continuation subset, and a held-out 400-problem evaluation set. The latter has 97 GSM8K, 95 MathQA, 128 MATH, and 80 Omni-MATH problems. Each published evaluation row contains the question and its **public** function graph. The graph specifies subquestions, dependencies, output types, and executable interfaces. It is the same graph-conditioned input supplied to evaluated policies.
+Download the [FSG-RL Benchmark files](https://huggingface.co/datasets/ZihanLiummyycc/FSG-RL-Benchmark/tree/main/data) into `data/` using the [training instructions](README.md#train). The released training files are ready to use. The preparation scripts are for rebuilding datasets from source annotations.
 
-The original locked evaluation file also contains gold answers, target calls, hidden tests, and annotation audits. Those fields are **not** in the public evaluation input file. They were used for scoring only after generation. Consequently, that split supports prompt construction and qualitative analysis but **does not by itself reproduce the paper's private-test or answer-accuracy scores**. In contrast, the released **training** records retain the gold answers and verification graphs needed for training rewards; annotation audits are removed. The original scoring-file SHA256 is recorded in `reproducibility/lock_manifest.original.json`; the public evaluation export has its own SHA256 and is not byte-identical to that locked scoring file.
+| Files under `data/` | Rows | Purpose |
+| --- | ---: | --- |
+| `sft_stage1_{graph,solve}_train.jsonl` | 798 each | Two targets for the same Omni-MATH questions |
+| `sft_stage1_{graph,solve}_validation.jsonl` | 42 each | Stage 1 validation |
+| `sft_stage2_mixed_train.jsonl` | 632 | Executable solutions and replay |
+| `sft_stage2_validation.jsonl` | 17 | Stage 2 validation |
+| `grpo_main_train.jsonl` | 866 | 708 medium and 158 Omni-MATH questions |
+| `grpo_main_validation.jsonl` | 96 | GRPO validation |
+| `grpo_teacher_hard60.jsonl` | 60 | Subset of the main training set for both teacher runs |
+| `test.jsonl` | 400 | Public Eval400 inputs for generation |
 
-The evaluation split was selected from reserved source pools after excluding matching IDs and normalized problem text from the supplied training and earlier development records. This is a split-level overlap check, not a claim that upstream foundation-model pretraining could not contain these public-source questions. The 400 items remain evaluation-only and must not be used for training or checkpoint selection in a new claimed held-out comparison.
+## What the model sees
 
-Original source licenses and attribution: [GSM8K (MIT)](https://huggingface.co/datasets/openai/gsm8k), [MathQA (Apache-2.0)](https://huggingface.co/datasets/allenai/math_qa), [MATH (MIT)](https://huggingface.co/datasets/EleutherAI/hendrycks_math), [Omni-MATH (Apache-2.0)](https://huggingface.co/datasets/KbsdJames/Omni-MATH). This combined release does not replace the conditions of its upstream sources.
+The public file provides `id`, `text` and a top-level `function_graph`. Each graph describes the subquestions, dependencies and interfaces. Keep these questions out of training and checkpoint selection.
+
+Private scoring rows use `id`, `text`, `gold_answer`, `metadata.function_graph` and `metadata.verification_graph`. The last field contains target calls and hidden tests. The evaluator supplies only the question and public graph to the policy. [The export script](scripts/export_public_eval.py) checks for private fields before publishing the public inputs.
+
+GRPO training requires gold answers and verification graphs to calculate rewards. Rebuilding the executable SFT data also requires teacher annotations and reference implementations. These extra preparation inputs are unnecessary for training on the released files.
+
+## Eval400 sources
+
+This custom split contains 97 [GSM8K](https://huggingface.co/datasets/openai/gsm8k), 95 [MathQA](https://huggingface.co/datasets/allenai/math_qa), 128 [MATH](https://huggingface.co/datasets/EleutherAI/hendrycks_math) and 80 [Omni-MATH](https://huggingface.co/datasets/KbsdJames/Omni-MATH) questions. Eval400 scores apply only to this graph-conditioned split. Each source retains its own license and attribution requirements.
+
+Selection excluded matches by problem ID and normalized question text against the supplied training and development records. This check cannot establish what appeared in base-model pretraining. The [original experiment records](https://github.com/ZihanLiummyycc/FSG-RL/tree/273d633a0dee6db432086962d36c4e725f8b3abf/reproducibility) remain available for comparison.

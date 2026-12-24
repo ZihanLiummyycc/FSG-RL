@@ -1,6 +1,6 @@
 {
   "dataset": {
-    "algorithm_problem_dataset_path": "../data/grpo/medium_omni_v1/combined_grpo_train.jsonl",
+    "algorithm_problem_dataset_path": "../data/grpo_main_train.jsonl",
     "split": "train",
     "shuffle": true,
     "seed": 2026,

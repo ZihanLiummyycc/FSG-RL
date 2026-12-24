@@ -1,12 +1,12 @@
 {
   "sft_data": {
     "train_files": [
-      "../data/omni_sft_terra/omni_sft_graph_train.jsonl",
-      "../data/omni_sft_terra/omni_sft_solve_train.jsonl"
+      "../data/sft_stage1_graph_train.jsonl",
+      "../data/sft_stage1_solve_train.jsonl"
     ],
     "validation_files": [
-      "../data/omni_sft_terra/omni_sft_graph_validation.jsonl",
-      "../data/omni_sft_terra/omni_sft_solve_validation.jsonl"
+      "../data/sft_stage1_graph_validation.jsonl",
+      "../data/sft_stage1_solve_validation.jsonl"
     ]
   },
   "policy": {

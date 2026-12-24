@@ -21,7 +21,6 @@ class MediumMathSftTests(unittest.TestCase):
             "difficulty": 1,
             "source": "openai/gsm8k",
             "source_metadata": {},
-            "problem_sha256": "abc",
             "split": "train",
         }
 
