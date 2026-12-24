@@ -10,9 +10,10 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, List
 
 from fsg_rl.api_client import ChatAPIConfig, OpenAICompatibleChatClient
+from fsg_rl.datasets import read_jsonl, write_jsonl
 from fsg_rl.sft_data import (
     LexicalMemoryIndex,
     build_sft_records,
@@ -67,8 +68,8 @@ def main() -> None:
     selected, holdout = deterministic_stratified_sample(
         canonical, fraction=args.fraction, seed=args.seed
     )
-    _write_jsonl(output_dir / "omni_selected_20pct.jsonl", selected)
-    _write_jsonl(output_dir / "omni_holdout_80pct.jsonl", holdout)
+    write_jsonl(output_dir / "omni_selected_20pct.jsonl", selected)
+    write_jsonl(output_dir / "omni_holdout_80pct.jsonl", holdout)
 
     manifest = {
         "dataset": args.repo_id,
@@ -92,10 +93,12 @@ def main() -> None:
 
     memory_index = None
     if args.memory_jsonl:
-        memory_index = LexicalMemoryIndex(_read_jsonl(Path(args.memory_jsonl)))
+        memory_index = LexicalMemoryIndex(read_jsonl(Path(args.memory_jsonl)))
 
     master_path = output_dir / "omni_teacher_master.jsonl"
-    completed = {record["id"]: record for record in _read_jsonl(master_path)}
+    completed = {
+        record["id"]: record for record in read_jsonl(master_path, missing_ok=True)
+    }
     pending = [record for record in selected if record["id"] not in completed]
     if args.limit is not None:
         pending = pending[: args.limit]
@@ -191,11 +194,11 @@ def main() -> None:
 
                     processed += 1
 
-            _write_jsonl(
+            write_jsonl(
                 master_path,
                 sorted(completed.values(), key=lambda row: row["id"]),
             )
-            _write_jsonl(
+            write_jsonl(
                 output_dir / "omni_teacher_failed.jsonl",
                 failures,
             )
@@ -204,8 +207,8 @@ def main() -> None:
                 f"success={len(completed)}"
             )
 
-    _write_jsonl(master_path, sorted(completed.values(), key=lambda row: row["id"]))
-    _write_jsonl(output_dir / "omni_teacher_failed.jsonl", failures)
+    write_jsonl(master_path, sorted(completed.values(), key=lambda row: row["id"]))
+    write_jsonl(output_dir / "omni_teacher_failed.jsonl", failures)
     split_counts = _write_sft_partitions(
         output_dir,
         list(completed.values()),
@@ -248,23 +251,8 @@ def _write_sft_partitions(
         partitions[f"graph_{suffix}"].append(graph)
         partitions[f"solve_{suffix}"].append(solve)
     for name, records in partitions.items():
-        _write_jsonl(output_dir / f"omni_sft_{name}.jsonl", records)
+        write_jsonl(output_dir / f"omni_sft_{name}.jsonl", records)
     return {f"{name}_rows": len(records) for name, records in partitions.items()}
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    if not path.is_file():
-        return []
-    with path.open("r", encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 def _write_json(path: Path, value: Dict[str, Any]) -> None:

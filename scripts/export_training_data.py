@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strip annotation audits while retaining GRPO training verifier records."""
+"""Strip private implementations and audits from GRPO training records."""
 
 from __future__ import annotations
 
@@ -7,9 +7,14 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 
-DROP_METADATA = {"verifier_annotation", "verifier_execution_audit"}
+PRIVATE_KEYS = {
+    "verifier_annotation", "verifier_execution_audit", "verifier_implementations",
+    "reference_code", "mutant_code", "reference_solution", "tagged_solution",
+    "reference_implementation", "mutant_implementation",
+}
 
 
 def sha256(path: Path) -> str:
@@ -20,21 +25,36 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _strip_private(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _strip_private(child)
+            for key, child in value.items() if key not in PRIVATE_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_private(child) for child in value]
+    return value
+
+
 def training_row(row: dict) -> dict:
     metadata = row.get("metadata")
     if not isinstance(metadata, dict):
         raise ValueError("Missing training metadata")
+    if (
+        row.get("split", "train") != "train"
+        or row.get("do_not_train")
+        or metadata.get("do_not_train")
+        or metadata.get("locked_evaluation")
+    ):
+        raise ValueError("Cannot export evaluation or non-training records as training data")
     if not isinstance(metadata.get("function_graph"), dict):
         raise ValueError("Missing public function graph")
     if not isinstance(metadata.get("verification_graph"), dict):
         raise ValueError("Missing training verification graph")
-    if not row.get("id") or not row.get("text") or not row.get("gold_answer"):
+    answer = row.get("gold_answer")
+    if not row.get("id") or not row.get("text") or answer is None or not str(answer).strip():
         raise ValueError("Missing training problem, question, or answer")
-    cleaned = dict(row)
-    cleaned["metadata"] = {
-        key: value for key, value in metadata.items() if key not in DROP_METADATA
-    }
-    return cleaned
+    return _strip_private(row)
 
 
 def export(source: Path, output: Path, expected_rows: int) -> dict:

@@ -22,9 +22,6 @@ def main() -> None:
 
     baseline = load_problem_views(Path(args.baseline))
     candidate = load_problem_views(Path(args.candidate))
-    if set(baseline) != set(candidate):
-        raise ValueError("Baseline and candidate trajectory problem IDs differ")
-
     report = compare_problem_views(
         baseline,
         candidate,
@@ -71,6 +68,15 @@ def compare_problem_views(
     baseline_label: str,
     candidate_label: str,
 ) -> Dict[str, Any]:
+    if not baseline or baseline.keys() != candidate.keys():
+        raise ValueError("Expected the same nonempty set of trajectory problem IDs")
+    counts = {
+        len(view["rollouts"])
+        for group in (baseline, candidate)
+        for view in group.values()
+    }
+    if len(counts) != 1 or 0 in counts:
+        raise ValueError("Paired pass@k requires the same positive rollout count for every problem")
     ids = sorted(baseline)
     metrics = (
         "final_pass_at_k",
@@ -101,6 +107,7 @@ def compare_problem_views(
 
     return {
         "problems": len(ids),
+        "k": counts.pop(),
         "baseline": {
             "label": baseline_label,
             **_summarize(baseline.values()),
@@ -111,8 +118,8 @@ def compare_problem_views(
         },
         "paired_transitions": transitions,
         "selection_warning": (
-            "This is a 17-problem development split. Confirm any selected checkpoint "
-            "on an untouched evaluation set and additional sampling seeds."
+            "Confirm any selected checkpoint on an untouched evaluation set "
+            "and additional sampling seeds."
         ),
     }
 
@@ -136,7 +143,11 @@ def _rollout_view(record: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "unit_score": float(reward.get("unit_test_reward", 0.0)),
         "property_score": float(reward.get("property_test_reward", 0.0)),
-        "completion_tokens": len(rollout.get("completion_token_ids", [])),
+        "completion_tokens": (
+            int(rollout["completion_token_count"])
+            if "completion_token_count" in rollout
+            else len(rollout.get("completion_token_ids", []))
+        ),
     }
 
 

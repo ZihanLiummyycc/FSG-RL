@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from fsg_rl.configuration import ConfigurationError, validate_config
-from fsg_rl.repair import RepairModule, _public_failure_summaries
+from fsg_rl.repair import RepairModule
 from fsg_rl.schemas import (
     ExecutionResult,
     FunctionGraph,
@@ -13,7 +13,12 @@ from fsg_rl.schemas import (
     Problem,
     VerificationResult,
 )
-from fsg_rl.teacher import TeacherClient, _normalize_group_judgment
+from fsg_rl.teacher import (
+    TeacherClient,
+    _bounded_verification,
+    _normalize_group_judgment,
+    public_failure_summaries,
+)
 from scripts.select_teacher_grpo_hardset import select_hard_rows
 from scripts.summarize_teacher_grpo_run import summarize
 
@@ -185,6 +190,7 @@ class TeacherGuidedGrpoTests(unittest.TestCase):
                         "main": NodeExecutionResult(
                             node_id="main",
                             executable=True,
+                            stderr="ValueError: private test argument",
                             test_results=[
                                 {
                                     "kind": "unit",
@@ -198,26 +204,24 @@ class TeacherGuidedGrpoTests(unittest.TestCase):
             ],
         )
         request_text = str(client.messages)
+        self.assertNotIn("private test argument", request_text)
         self.assertNotIn("SECRET_EXPECTED", request_text)
         self.assertNotIn("gold_answer", request_text)
 
     def test_policy_feedback_hides_private_expected_values(self):
-        summaries = _public_failure_summaries(
-            VerificationResult(
-                failures=[
-                    {
-                        "type": "final_answer_failure",
-                        "node": "main",
-                        "gold": "SECRET_GOLD",
-                        "expected": "SECRET_EXPECTED",
-                    }
-                ]
-            )
-        )
-        self.assertEqual(
-            summaries,
-            [{"type": "final_answer_failure", "node": "main"}],
-        )
+        failure = {
+            "type": "final_answer_failure",
+            "node": "main",
+            "gold": "SECRET_GOLD",
+            "expected": "SECRET_EXPECTED",
+            "equivalence_error": "ValueError: private answer",
+        }
+        verification = VerificationResult(failures=[failure])
+        public = [{"type": "final_answer_failure", "node": "main"}]
+        self.assertEqual(public_failure_summaries(verification), public)
+        self.assertEqual(_bounded_verification(verification)["failures"], public)
+        full = _bounded_verification(verification, include_private=True)
+        self.assertEqual(full["failures"], [failure])
 
     def test_hardset_uses_only_train_rows_and_respects_omni_quota(self):
         train = [
@@ -257,6 +261,14 @@ class TeacherGuidedGrpoTests(unittest.TestCase):
         self.assertEqual(sum(value.startswith("omni_math_") for value in selected_ids), 1)
         self.assertNotIn("medium_easy", selected_ids)
         self.assertEqual(audit["eval_overlap"], 0)
+
+    def test_hardset_cannot_relabel_evaluation_rows_as_train(self):
+        for marker in ({"split": "locked_test"}, {"metadata": {"do_not_train": True}}):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "Non-training"):
+                select_hard_rows(
+                    [{"id": "p1", **marker}], [_trajectory("p1", [0, 1], 0.8)], [],
+                    limit=1, omni_rows=0, max_final_rate=0.5, min_learnability=0.2,
+                )
 
     def test_hardset_rejects_eval_overlap(self):
         train = [

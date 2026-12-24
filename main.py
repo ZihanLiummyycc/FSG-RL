@@ -1,17 +1,13 @@
-
-
-
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-from fsg_rl.configuration import resolve_path, validate_config
+from fsg_rl.configuration import resolve_path, resolve_policy_paths, validate_config
 from fsg_rl.datasets import load_dataset
 from fsg_rl.decomposition import build_decomposer
 from fsg_rl.distributed_training import (
@@ -23,6 +19,7 @@ from fsg_rl.distributed_training import (
     merge_rank_jsonl,
     shard_indexed,
 )
+from fsg_rl.evaluation_provenance import sha256
 from fsg_rl.grpo import GRPOTrainer
 from fsg_rl.memory import MemoryBank
 from fsg_rl.metrics import summarize_metrics
@@ -56,23 +53,22 @@ def run(
 ) -> Dict[str, Any]:
     distributed = distributed or DistributedContext()
     validate_config(config, mode)
+    if mode == "train":
+        _check_training_outputs(config)
     experiment = config.get("experiment", {})
     if mode == "train" and experiment:
         expected_world_size = int(experiment.get("world_size", distributed.world_size))
         if distributed.world_size != expected_world_size:
             raise ValueError(f"Matched experiment requires world_size={expected_world_size}")
-        trajectory = config.get("output", {}).get("trajectory_path")
-        if trajectory and Path(trajectory).exists():
-            raise FileExistsError(f"Refusing to overwrite experiment trajectory: {trajectory}")
         if importlib.util.find_spec("sympy") is None:
             raise RuntimeError("Matched experiments require sympy for mathematical answer equivalence")
         expected_data_hash = experiment.get("data_sha256")
         if expected_data_hash:
             data_path = Path(config["dataset"]["algorithm_problem_dataset_path"])
-            if hashlib.sha256(data_path.read_bytes()).hexdigest() != expected_data_hash:
+            if sha256(data_path) != expected_data_hash:
                 raise ValueError("Training data changed after preparing the matched experiment")
     started = time.monotonic()
-    all_problems = load_dataset(config)
+    all_problems = load_dataset(config, for_training=mode == "train")
     indexed_problems, dropped_problems = shard_indexed(all_problems, distributed)
     if experiment.get("input_protocol") == "question_only_v1":
         from fsg_rl.question_only import run_question_only
@@ -99,7 +95,7 @@ def run(
     num_rollouts = int(config.get("rollout", {}).get("num_rollouts", 1))
     problem_summaries: List[Dict[str, Any]] = []
     metric_summaries: List[Dict[str, Any]] = []
-    _initialize_trajectory_file(config)
+    _initialize_trajectory_file(config, overwrite=mode == "inference")
 
     for local_problem_index, (problem_index, problem) in enumerate(indexed_problems):
         problem_started = time.monotonic()
@@ -535,13 +531,23 @@ def _append_mistake_notebook(
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def _initialize_trajectory_file(config: Dict[str, Any]) -> None:
+def _check_training_outputs(config: Dict[str, Any]) -> None:
+    output = config.get("output", {})
+    for key in ("trajectory_path", "summary_path"):
+        if output.get(key):
+            path = Path(output[key]).expanduser()
+            if path.exists():
+                raise FileExistsError(f"Refusing to overwrite training output: {path}")
+
+
+def _initialize_trajectory_file(config: Dict[str, Any], *, overwrite: bool) -> None:
     raw_path = config.get("output", {}).get("trajectory_path")
     if not raw_path:
         return
     path = Path(str(raw_path)).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("", encoding="utf-8")
+    with path.open("w" if overwrite else "x", encoding="utf-8"):
+        pass
 
 
 def _append_trajectory(config: Dict[str, Any], problem_summary: Dict[str, Any]) -> None:
@@ -609,10 +615,7 @@ def _resolve_config_paths(config: Dict[str, Any], config_dir: Path) -> None:
         if section.get(key):
             section[key] = str(resolve_path(str(section[key]), config_dir))
 
-    policy = config.get("policy", {})
-    model_path = str(policy.get("model_name_or_path", ""))
-    if model_path.startswith((".", "/", "~")):
-        policy["model_name_or_path"] = str(resolve_path(model_path, config_dir))
+    resolve_policy_paths(config.get("policy", {}), config_dir)
 
 
 def main() -> None:
@@ -630,6 +633,9 @@ def main() -> None:
     try:
         config_path = Path(args.config).expanduser().resolve()
         config = load_config(config_path)
+        if distributed.enabled and args.mode == "train":
+            # Check merged outputs before replacing their paths with this rank's paths.
+            _check_training_outputs(config)
         base_paths = configure_distributed_paths(config, distributed)
         summary = run(config, args.mode, distributed)
 

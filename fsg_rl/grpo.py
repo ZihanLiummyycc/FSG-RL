@@ -1,5 +1,3 @@
-
-
 from __future__ import annotations
 
 import math
@@ -13,18 +11,11 @@ import tempfile
 import time
 from typing import Any, Dict, Iterator, List, Sequence, Tuple
 
-from .rollout import TransformersPolicy
+from .rollout import TransformersPolicy, _input_device
 from .schemas import PolicyRollout, RewardRecord
 
 
 class GRPOTrainer:
-
-
-
-
-
-
-
     def __init__(self, config: Dict[str, Any], policy: TransformersPolicy):
         if not policy.trainable:
             raise ValueError("GRPOTrainer requires a trainable TransformersPolicy")
@@ -36,7 +27,6 @@ class GRPOTrainer:
         self.torch = torch
         self.policy = policy
         self.model = policy.model
-        self.tokenizer = policy.tokenizer
         self.config = config.get("grpo", {})
         self.advantage_mode = self.config.get("advantage_mode", "span")
         if self.advantage_mode not in {"span", "sequence"}:
@@ -47,7 +37,6 @@ class GRPOTrainer:
         self.optimization_epochs = int(self.config.get("optimization_epochs", 1))
         self.logprob_chunk_size = int(self.config.get("logprob_chunk_size", 128))
         self.max_grad_norm = float(self.training_config.get("max_grad_norm", 1.0))
-        self.update_count = 0
         if float(self.training_config.get("lora_dropout", 0.0)) != 0.0:
             raise ValueError(
                 "GRPO requires training.lora_dropout=0 so old/new policy ratios are deterministic"
@@ -96,7 +85,6 @@ class GRPOTrainer:
         self.last_rank_wait_seconds = 0.0
         self.rank_ready_timeout = int(self.training_config.get("rank_ready_timeout_seconds", 1800))
         if self.distributed:
-
             self.checkpoint_group = torch.distributed.new_group(
                 backend="gloo",
                 timeout=timedelta(seconds=max(self.rank_ready_timeout, int(
@@ -245,8 +233,7 @@ class GRPOTrainer:
         if not self.distributed:
             return
 
-
-        device = _model_input_device(self.model)
+        device = _input_device(self.model)
         if device.type == "cuda":
             self.torch.cuda.synchronize(device)
         started = time.monotonic()
@@ -318,15 +305,8 @@ class GRPOTrainer:
         self,
         rollout: PolicyRollout,
     ) -> Iterator[Tuple[int, int, Any]]:
-
-
-
-
-
-
-
         torch = self.torch
-        device = _model_input_device(self.model)
+        device = _input_device(self.model)
         prompt_ids = rollout.prompt_token_ids
         completion_ids = rollout.completion_token_ids
         for start in range(0, len(completion_ids), self.logprob_chunk_size):
@@ -442,14 +422,3 @@ def _cpu_checkpoint_state(value: Any, torch: Any) -> Any:
     if isinstance(value, tuple):
         return tuple(_cpu_checkpoint_state(item, torch) for item in value)
     return value
-
-
-def _model_input_device(model: Any) -> Any:
-    try:
-        return next(
-            parameter.device
-            for parameter in model.parameters()
-            if parameter.device.type != "meta"
-        )
-    except StopIteration as exc:
-        raise RuntimeError("Model has no materialized parameters") from exc

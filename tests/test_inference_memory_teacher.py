@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest.mock import patch
 
 from fsg_rl.configuration import ConfigurationError, validate_config
+from fsg_rl.memory import MemoryBank
 from fsg_rl.schemas import (
     ExecutionResult,
     FunctionGraph,
@@ -75,6 +77,17 @@ class _FakeChatClient:
 
 
 class InferenceMemoryTeacherTests(unittest.TestCase):
+    def test_zero_top_k_skips_memory_ranking(self):
+        bank = MemoryBank({"memory": {"top_k": 0}})
+        with patch.object(bank, "_rank") as rank:
+            context = bank.retrieve(Problem(id="p1", text="Compute 2+2."))
+        rank.assert_not_called()
+        self.assertEqual(context, MemoryContext())
+
+    def test_negative_top_k_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "memory.top_k"):
+            MemoryBank({"memory": {"top_k": -1}})
+
     def test_inference_repair_requires_teacher_api(self):
         config = _config()
         validate_config(config, "inference")

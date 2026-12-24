@@ -9,9 +9,10 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, Iterable
+from typing import Any, Dict
 
 from fsg_rl.api_client import ChatAPIConfig, OpenAICompatibleChatClient
+from fsg_rl.datasets import read_jsonl, write_jsonl
 from fsg_rl.mathlib_memory import (
     build_enrichment_messages,
     merge_enrichment,
@@ -46,7 +47,7 @@ def main() -> None:
         parser.error("--workers and --attempts must be positive")
 
     input_records = []
-    for raw_record in _read_jsonl(Path(args.input)):
+    for raw_record in read_jsonl(Path(args.input)):
         if not raw_record.get("source_revision") and args.source_revision:
             raw_record = {**raw_record, "source_revision": args.source_revision}
         if raw_record.get("memory_id"):
@@ -58,7 +59,7 @@ def main() -> None:
     output = Path(args.output).expanduser().resolve()
     failed_output = Path(args.failed_output).expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    completed = {record["id"]: record for record in _read_jsonl(output)}
+    completed = {record["id"]: record for record in read_jsonl(output, missing_ok=True)}
     pending = [record for record in input_records if record["id"] not in completed]
     if args.limit is not None:
         pending = pending[: args.limit]
@@ -109,15 +110,15 @@ def main() -> None:
                         }
                     )
                 if index % 25 == 0 or index == len(pending):
-                    _write_jsonl(
+                    write_jsonl(
                         output,
                         sorted(completed.values(), key=lambda row: row["id"]),
                     )
-                    _write_jsonl(failed_output, failures)
+                    write_jsonl(failed_output, failures)
                     print(f"processed={index}/{len(pending)} success={len(completed)}")
 
-    _write_jsonl(output, sorted(completed.values(), key=lambda row: row["id"]))
-    _write_jsonl(failed_output, failures)
+    write_jsonl(output, sorted(completed.values(), key=lambda row: row["id"]))
+    write_jsonl(failed_output, failures)
     print(
         json.dumps(
             {
@@ -129,22 +130,6 @@ def main() -> None:
             indent=2,
         )
     )
-
-
-def _read_jsonl(path: Path) -> Iterable[Dict[str, Any]]:
-    if not path.is_file():
-        return []
-    with path.open("r", encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 if __name__ == "__main__":

@@ -7,9 +7,10 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable
 
 from fsg_rl.code_sft import build_code_sft_record, build_replay_mix
+from fsg_rl.datasets import read_jsonl, write_jsonl
 
 
 def main() -> None:
@@ -25,10 +26,10 @@ def main() -> None:
     parser.add_argument("--replay-per-task", type=int)
     args = parser.parse_args()
 
-    private_train = _read_jsonl(Path(args.private_train))
-    private_validation = _read_jsonl(Path(args.private_validation))
+    private_train = read_jsonl(Path(args.private_train))
+    private_validation = read_jsonl(Path(args.private_validation))
     masters = {
-        row["id"]: row for row in _read_jsonl(Path(args.teacher_master))
+        row["id"]: row for row in read_jsonl(Path(args.teacher_master))
     }
     missing = {
         row["id"] for row in private_train + private_validation
@@ -44,8 +45,8 @@ def main() -> None:
         build_code_sft_record(row, masters[row["id"]])
         for row in private_validation
     ]
-    graph_train = _read_jsonl(Path(args.graph_train))
-    solve_train = _read_jsonl(Path(args.solve_train))
+    graph_train = read_jsonl(Path(args.graph_train))
+    solve_train = read_jsonl(Path(args.solve_train))
     replay_per_task = (
         len(code_train) if args.replay_per_task is None else args.replay_per_task
     )
@@ -65,9 +66,9 @@ def main() -> None:
         "code_validation": output_dir / "code_sft_validation_17.jsonl",
         "mixed_train": output_dir / "code_sft_mixed_train.jsonl",
     }
-    _write_jsonl(paths["code_train"], code_train)
-    _write_jsonl(paths["code_validation"], code_validation)
-    _write_jsonl(paths["mixed_train"], mixed_train)
+    write_jsonl(paths["code_train"], code_train)
+    write_jsonl(paths["code_validation"], code_validation)
+    write_jsonl(paths["mixed_train"], mixed_train)
 
     task_counts: Dict[str, int] = {}
     for record in mixed_train:
@@ -103,21 +104,6 @@ def main() -> None:
         encoding="utf-8",
     )
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    with path.open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 def _id_digest(records: Iterable[Dict[str, Any]]) -> str:

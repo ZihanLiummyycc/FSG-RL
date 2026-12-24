@@ -83,6 +83,14 @@ def select_hard_rows(
     candidates = []
     rejected = Counter()
     for problem_id, train_row in train_by_id.items():
+        metadata = train_row.get("metadata", {})
+        if (
+            train_row.get("split", "train") != "train"
+            or train_row.get("do_not_train")
+            or metadata.get("do_not_train")
+            or metadata.get("locked_evaluation")
+        ):
+            raise ValueError(f"Non-training record in hard-set input: {problem_id}")
         trajectory = trajectory_by_id.get(problem_id)
         if trajectory is None:
             rejected["missing_trajectory"] += 1
@@ -145,7 +153,7 @@ def select_hard_rows(
 
     selected_rows = [dict(item["row"]) for item in selected_candidates]
     for row in selected_rows:
-        row["split"] = "train"
+        row.setdefault("split", "train")
 
     selection_records = [
         {

@@ -8,8 +8,9 @@ import gc
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, List, Tuple
 
+from fsg_rl.datasets import read_jsonl, write_jsonl
 from fsg_rl.executable_eval import (
     check_exact_tags,
     check_python_signatures,
@@ -39,6 +40,12 @@ def main() -> None:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--max-new-tokens", type=int, default=2048)
+    parser.add_argument(
+        "--backend",
+        choices=["docker", "unshare", "local_limited"],
+        default="docker",
+        help="Execution backend. Only select local_limited for trusted code on an isolated host.",
+    )
     parser.add_argument("--timeout-seconds", type=float, default=5.0)
     parser.add_argument("--memory-fraction", type=float, default=0.40)
     parser.add_argument("--local-memory-max", default="8g")
@@ -56,14 +63,15 @@ def main() -> None:
     args = parser.parse_args()
 
     data_path = Path(args.data).expanduser().resolve()
-    records = _read_jsonl(data_path)
+    records = read_jsonl(data_path)
     if args.limit is not None:
         records = records[: args.limit]
     if not records:
         raise SystemExit("Evaluation data is empty")
     adapters = [_parse_adapter(value) for value in args.adapter]
-    if len({label for label, _ in adapters}) != len(adapters):
-        parser.error("Adapter labels must be unique")
+    labels = {_safe_label(label) for label, _ in adapters}
+    if len(labels) != len(adapters) or (len(adapters) == 2 and "paired" in labels):
+        parser.error("Adapter labels must produce distinct output filenames")
 
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -80,6 +88,7 @@ def main() -> None:
             base_model=args.base_model,
             records=records,
             max_new_tokens=args.max_new_tokens,
+            backend=args.backend,
             timeout_seconds=args.timeout_seconds,
             memory_fraction=args.memory_fraction,
             local_memory_max=args.local_memory_max,
@@ -88,7 +97,7 @@ def main() -> None:
             resume=args.resume,
             retry_errors=args.retry_errors,
         )
-        _write_jsonl(result_path, results)
+        write_jsonl(result_path, results)
         _write_json(output_dir / f"{safe_label}_summary.json", summary)
         all_results[label] = results
         summaries[label] = summary
@@ -98,6 +107,7 @@ def main() -> None:
         "data": str(data_path),
         "records": len(records),
         "base_model": args.base_model,
+        "execution_backend": args.backend,
         "adapters": {
             label: {"path": path, "summary": summaries[label]}
             for label, path in adapters
@@ -114,7 +124,7 @@ def main() -> None:
             all_results[baseline_label], all_results[candidate_label]
         )
         paired_path = output_dir / "paired_results.jsonl"
-        _write_jsonl(paired_path, pairs)
+        write_jsonl(paired_path, pairs)
         comparison["comparison"] = {
             "baseline": baseline_label,
             "candidate": candidate_label,
@@ -140,6 +150,7 @@ def _evaluate_adapter(
     memory_fraction: float,
     local_memory_max: str,
     seed: int,
+    backend: str = "docker",
     result_path: Path | None = None,
     resume: bool = False,
     retry_errors: bool = False,
@@ -164,8 +175,8 @@ def _evaluate_adapter(
             "seed": seed,
         },
         "sandbox": {
-            "backend": "local_limited",
-            "allow_unsafe_subprocess": True,
+            "backend": backend,
+            "allow_unsafe_subprocess": backend == "local_limited",
             "timeout_seconds": timeout_seconds,
             "memory_fraction": memory_fraction,
             "local_memory_max": local_memory_max,
@@ -177,8 +188,6 @@ def _evaluate_adapter(
             "node_property_weight": 0.25,
         },
     }
-    executor = ToolExecutor(config)
-    verifier = Verifier(config)
     record_ids = [str(row["id"]) for row in records]
     if len(set(record_ids)) != len(record_ids):
         raise ValueError("Evaluation data contains duplicate IDs")
@@ -189,6 +198,7 @@ def _evaluate_adapter(
             label=label,
             expected_ids=set(record_ids),
             retry_errors=retry_errors,
+            backend=backend,
         )
         print(
             f"Resuming {label}: completed={len(saved_by_id)}/{len(records)}",
@@ -199,6 +209,8 @@ def _evaluate_adapter(
         print(f"{label} already complete; model loading skipped", flush=True)
         return results, summarize_evaluations(results)
 
+    executor = ToolExecutor(config)
+    verifier = Verifier(config)
     print("Loading policy and adapter...", flush=True)
     policy = TransformersPolicy(config, trainable=False)
     try:
@@ -214,6 +226,7 @@ def _evaluate_adapter(
                 verifier=verifier,
                 rollout_index=index - 1,
             )
+            result["execution_backend"] = backend
             saved_by_id[row_id] = result
             ordered_partial = [
                 saved_by_id[value]
@@ -221,7 +234,7 @@ def _evaluate_adapter(
                 if value in saved_by_id
             ]
             if result_path is not None:
-                _write_jsonl(result_path, ordered_partial)
+                write_jsonl(result_path, ordered_partial)
             succeeded = sum(
                 bool(item.get("full_success")) for item in ordered_partial
             )
@@ -394,8 +407,9 @@ def _load_resumable_results(
     label: str,
     expected_ids: set[str],
     retry_errors: bool,
+    backend: str,
 ) -> Dict[str, Dict[str, Any]]:
-    rows = _read_jsonl(path)
+    rows = read_jsonl(path)
     result: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         row_id = str(row.get("id", "")).strip()
@@ -408,25 +422,13 @@ def _load_resumable_results(
                 f"Saved result adapter mismatch for {row_id!r}: "
                 f"expected={label!r} actual={row.get('adapter')!r}"
             )
+        # Older result files were generated exclusively with local_limited.
+        if row.get("execution_backend", "local_limited") != backend:
+            raise ValueError(f"Saved result execution backend mismatch for {row_id!r}")
         if retry_errors and row.get("status") == "error":
             continue
         result[row_id] = row
     return result
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    with path.open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, rows: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for row in rows:
-            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 def _write_json(path: Path, value: Dict[str, Any]) -> None:

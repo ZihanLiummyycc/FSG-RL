@@ -1,12 +1,12 @@
 {
   "sft_data": {
     "train_files": [
-      "/root/jjm/math/data/omni_sft_terra/omni_sft_graph_train.jsonl",
-      "/root/jjm/math/data/omni_sft_terra/omni_sft_solve_train.jsonl"
+      "../data/omni_sft_terra/omni_sft_graph_train.jsonl",
+      "../data/omni_sft_terra/omni_sft_solve_train.jsonl"
     ],
     "validation_files": [
-      "/root/jjm/math/data/omni_sft_terra/omni_sft_graph_validation.jsonl",
-      "/root/jjm/math/data/omni_sft_terra/omni_sft_solve_validation.jsonl"
+      "../data/omni_sft_terra/omni_sft_graph_validation.jsonl",
+      "../data/omni_sft_terra/omni_sft_solve_validation.jsonl"
     ]
   },
   "policy": {
@@ -38,6 +38,6 @@
     "seed": 42,
     "log_every_updates": 5,
     "save_each_epoch": true,
-    "output_dir": "/root/jjm/math/outputs/sft_qwen35_9b_terra_bs4_e3"
+    "output_dir": "../outputs/sft_qwen35_9b_terra_bs4_e3"
   }
 }

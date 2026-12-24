@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
 from .answer_equivalence import answers_equivalent
+from .configuration import validate_sandbox_config
 from .parsing import span_by_node
 from .sandbox_safety import SandboxSafetyError, validate_python_code, validate_python_expression
 from .schemas import ExecutionResult, FunctionGraph, NodeExecutionResult, ParsedFunctionSpan
@@ -26,7 +27,7 @@ class ToolExecutor:
 
     def __init__(self, config: Dict[str, Any]):
         section = config.get("sandbox", {})
-        self.backend = str(section.get("backend", "docker"))
+        self.backend = validate_sandbox_config(section)
         self.timeout_seconds = float(section.get("timeout_seconds", 5))
         self.docker_image = str(section.get("docker_image", "python:3.11-slim"))
         self.memory_limit = str(section.get("memory_limit", "512m"))
@@ -35,19 +36,23 @@ class ToolExecutor:
         self.cpu_limit = str(section.get("cpu_limit", "1.0"))
         self.pids_limit = int(section.get("pids_limit", 64))
         self.python_executable = str(section.get("python_executable", sys.executable))
-        if self.backend == "docker" and shutil.which("docker") is None:
-            raise RuntimeError("sandbox.backend='docker' requires the docker executable")
+        if self.backend == "docker":
+            try:
+                subprocess.run(
+                    ["docker", "image", "inspect", self.docker_image],
+                    capture_output=True,
+                    check=True,
+                    timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise RuntimeError(
+                    f"Cannot inspect Docker image {self.docker_image!r}. "
+                    "Check that Docker is running and the image is available locally."
+                ) from exc
         if self.backend == "unshare" and shutil.which("unshare") is None:
             raise RuntimeError("sandbox.backend='unshare' requires the unshare executable")
         if not 0 < self.memory_fraction <= 1:
             raise ValueError("sandbox.memory_fraction must be in the interval (0, 1]")
-        if self.backend in {"local_limited", "subprocess"} and not section.get(
-            "allow_unsafe_subprocess", False
-        ):
-            raise ValueError(
-                "Local host execution is unsafe; explicitly set "
-                "sandbox.allow_unsafe_subprocess=true only for trusted tests"
-            )
 
     def execute(self, parsed_spans: List[ParsedFunctionSpan], graph: FunctionGraph) -> ExecutionResult:
         node_results: Dict[str, NodeExecutionResult] = {}
@@ -190,6 +195,7 @@ class ToolExecutor:
             command = [
                 "docker",
                 "run",
+                "--pull=never",
                 "--rm",
                 "--name",
                 container_name,

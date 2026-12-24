@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+from fsg_rl.datasets import write_jsonl
 
 
 SCRIPT_PATH = Path(__file__).parents[1] / "scripts" / "prepare_grpo_data.py"
@@ -56,6 +60,32 @@ class PrepareGrpoDataTests(unittest.TestCase):
             prepare_grpo_data._require_disjoint(
                 "train", {"p1", "p2"}, "holdout", {"p2", "p3"}
             )
+
+    def test_failed_audit_does_not_replace_training_data(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            graph = _graph("p1")
+            graph["nodes"][0]["verification_spec"]["reference_solution"] = "private"
+            write_jsonl(root / "master.jsonl", [{
+                "id": "p1", "problem": "1+1?", "gold_answer": "2", "function_graph": graph,
+            }])
+            write_jsonl(root / "train.jsonl", [{"id": "p1:graph"}])
+            write_jsonl(root / "empty.jsonl", [])
+            output = root / "output.jsonl"
+            output.write_text("previous\n", encoding="utf-8")
+            argv = [
+                str(SCRIPT_PATH),
+                "--master", str(root / "master.jsonl"),
+                "--graph-train", str(root / "train.jsonl"),
+                "--graph-validation", str(root / "empty.jsonl"),
+                "--holdout", str(root / "empty.jsonl"),
+                "--expected-train-rows", "1",
+                "--output", str(output),
+                "--audit-output", str(root / "audit.json"),
+            ]
+            with patch("sys.argv", argv), self.assertRaisesRegex(ValueError, "leakage"):
+                prepare_grpo_data.main()
+            self.assertEqual(output.read_text(encoding="utf-8"), "previous\n")
 
     def test_invalid_graph_is_rejected(self):
         invalid = _graph("p1")

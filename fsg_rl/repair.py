@@ -13,12 +13,11 @@ from .schemas import (
     Problem,
     VerificationResult,
 )
-from .teacher import TeacherClient
+from .teacher import TeacherClient, public_failure_summaries
 
 
 class RepairModule:
     def __init__(self, config: Dict[str, Any]):
-        self.config = config
         section = config.get("repair", {})
         self.enabled = bool(section.get("enabled", True))
         self.repair_budget = int(section.get("repair_budget", 1))
@@ -118,7 +117,7 @@ class RepairModule:
             "repair_instructions": teacher_plan["repair_instructions"],
             "failed_nodes": teacher_plan.get("failed_nodes", []),
             "failed_edges": teacher_plan.get("failed_edges", []),
-            "failed_checks": _public_failure_summaries(verification),
+            "failed_checks": public_failure_summaries(verification),
         }
         return repaired_graph, feedback, {
             "status": "repaired_by_policy",
@@ -150,27 +149,3 @@ class RepairModule:
             executions,
             memory_context=memory_context,
         )
-
-
-def _public_failure_summaries(
-    verification: VerificationResult,
-) -> list[Dict[str, Any]]:
-    """Keep hidden expected values and gold answers out of the policy prompt."""
-
-    allowed_keys = {
-        "type",
-        "node",
-        "edge",
-        "relation_type",
-        "equivalence_method",
-        "equivalence_error",
-        "error_type",
-    }
-    return [
-        {
-            key: value
-            for key, value in dict(failure).items()
-            if key in allowed_keys
-        }
-        for failure in verification.failures
-    ]

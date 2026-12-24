@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
+from fsg_rl.configuration import resolve_path, resolve_policy_paths
+from fsg_rl.datasets import check_training_record, read_jsonl
 from fsg_rl.rollout import TransformersPolicy, _input_device
 from fsg_rl.sft_training import encode_sft_messages, make_sft_collator
 
@@ -25,6 +27,7 @@ def main() -> None:
 
     config_path = Path(args.config).expanduser().resolve()
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    resolve_policy_paths(config.get("policy", {}), config_path.parent)
     training = config.get("training", {})
     data = config.get("sft_data", {})
     train_paths = _resolve_paths(data.get("train_files", []), config_path.parent)
@@ -34,7 +37,7 @@ def main() -> None:
     if not train_paths:
         parser.error("sft_data.train_files cannot be empty")
 
-    train_records = _load_records(train_paths)
+    train_records = _load_records(train_paths, for_training=True)
     validation_records = _load_records(validation_paths)
     seed = int(training.get("seed", 42))
     random.Random(seed).shuffle(train_records)
@@ -103,7 +106,7 @@ def main() -> None:
         num_warmup_steps=warmup_steps,
         num_training_steps=total_updates,
     )
-    output_dir = _resolve_path(
+    output_dir = resolve_path(
         str(args.output_dir or training.get("output_dir", "../outputs/sft_qwen35_9b")),
         config_path.parent,
     )
@@ -223,23 +226,18 @@ def _save_checkpoint(policy: TransformersPolicy, path: Path) -> None:
     policy.processor.save_pretrained(path)
 
 
-def _load_records(paths: Iterable[Path]) -> List[Dict[str, Any]]:
+def _load_records(paths: Iterable[Path], *, for_training: bool = False) -> List[Dict[str, Any]]:
     records = []
     for path in paths:
-        if not path.is_file():
-            raise FileNotFoundError(f"SFT file not found: {path}")
-        with path.open("r", encoding="utf-8") as stream:
-            records.extend(json.loads(line) for line in stream if line.strip())
+        for row in read_jsonl(path):
+            if for_training:
+                check_training_record(row)
+            records.append(row)
     return records
 
 
 def _resolve_paths(values: Iterable[str], config_dir: Path) -> List[Path]:
-    return [_resolve_path(str(value), config_dir) for value in values]
-
-
-def _resolve_path(value: str, config_dir: Path) -> Path:
-    path = Path(value).expanduser()
-    return path if path.is_absolute() else (config_dir / path).resolve()
+    return [resolve_path(str(value), config_dir) for value in values]
 
 
 if __name__ == "__main__":

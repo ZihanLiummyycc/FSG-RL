@@ -15,6 +15,14 @@ def resolve_path(value: str, config_dir: Path) -> Path:
     return path if path.is_absolute() else (config_dir / path).resolve()
 
 
+def resolve_policy_paths(policy: Dict[str, Any], config_dir: Path) -> None:
+    """Resolve explicit local paths while preserving Hub IDs such as org/model."""
+    for key in ("model_name_or_path", "adapter_name_or_path", "reference_adapter_name_or_path"):
+        value = policy.get(key)
+        if isinstance(value, str) and value.startswith((".", "/", "~")):
+            policy[key] = str(resolve_path(value, config_dir))
+
+
 def validate_config(config: Dict[str, Any], mode: str) -> None:
     dataset = config.get("dataset", {})
     dataset_path = dataset.get("algorithm_problem_dataset_path")
@@ -114,20 +122,25 @@ def validate_config(config: Dict[str, Any], mode: str) -> None:
                 "teacher.feedback_visibility must be 'aggregate' or 'full'"
             )
 
-    sandbox = config.get("sandbox", {})
-    sandbox_backend = sandbox.get("backend", "docker")
-    if sandbox_backend not in {"docker", "unshare", "local_limited", "subprocess"}:
+    validate_sandbox_config(config.get("sandbox", {}))
+
+
+def validate_sandbox_config(sandbox: Dict[str, Any]) -> str:
+    backend = sandbox.get("backend", "docker")
+    if backend not in ("docker", "unshare", "local_limited", "subprocess"):
         raise ConfigurationError(
             "sandbox.backend must be 'docker', 'unshare', 'local_limited', or "
             "'subprocess'"
         )
-    if sandbox_backend in {"local_limited", "subprocess"} and not sandbox.get(
-        "allow_unsafe_subprocess", False
+    if (
+        backend in {"local_limited", "subprocess"}
+        and sandbox.get("allow_unsafe_subprocess") is not True
     ):
         raise ConfigurationError(
             "Local execution runs generated code on the host; set "
             "sandbox.allow_unsafe_subprocess=true only for trusted smoke tests"
         )
+    return backend
 
 
 def _validate_api_section(section: Dict[str, Any], name: str) -> None:

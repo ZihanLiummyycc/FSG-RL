@@ -11,9 +11,10 @@ import json
 import os
 from pathlib import Path
 import threading
-from typing import Any, Dict, Iterable, List, Sequence
+from typing import Any, Dict, List, Sequence
 
 from fsg_rl.api_client import ChatAPIConfig, OpenAICompatibleChatClient
+from fsg_rl.datasets import read_jsonl, write_jsonl
 from fsg_rl.executable_eval import check_python_signatures
 from fsg_rl.parsing import parse_tagged_function_spans
 from fsg_rl.sandbox_safety import validate_python_code
@@ -86,7 +87,7 @@ def main() -> None:
     if args.attempts < 1:
         parser.error("--attempts must be positive")
 
-    records = _read_jsonl(Path(args.input))
+    records = read_jsonl(Path(args.input))
     _validate_input_records(records)
     record_ids = {record["id"] for record in records}
     output_dir = Path(args.output_dir).expanduser().resolve()
@@ -95,10 +96,10 @@ def main() -> None:
     failed_path = output_dir / "medium_teacher_failed.jsonl"
     completed = {
         row["id"]: row
-        for row in _read_jsonl(master_path, missing_ok=True)
+        for row in read_jsonl(master_path, missing_ok=True)
         if row.get("id") in record_ids
     }
-    previous_failures = _read_jsonl(failed_path, missing_ok=True)
+    previous_failures = read_jsonl(failed_path, missing_ok=True)
     recovered_payloads = 0
     failure_by_id: Dict[str, Dict[str, Any]] = {}
     records_by_id = {record["id"]: record for record in records}
@@ -128,7 +129,7 @@ def main() -> None:
 
     memory_index = None
     if args.memory_jsonl and args.memory_top_k > 0:
-        memory_index = LexicalMemoryIndex(_read_jsonl(Path(args.memory_jsonl)))
+        memory_index = LexicalMemoryIndex(read_jsonl(Path(args.memory_jsonl)))
 
     api_config = ChatAPIConfig(
         model=str(args.api_model),
@@ -222,8 +223,8 @@ def main() -> None:
                         failure["teacher_payload"] = failed_payloads[source["id"]]
                     failure_by_id[source["id"]] = failure
                 processed += 1
-        _write_jsonl(master_path, sorted(completed.values(), key=lambda row: row["id"]))
-        _write_jsonl(
+        write_jsonl(master_path, sorted(completed.values(), key=lambda row: row["id"]))
+        write_jsonl(
             failed_path,
             sorted(failure_by_id.values(), key=lambda row: row["id"]),
         )
@@ -234,9 +235,9 @@ def main() -> None:
         )
 
     masters = sorted(completed.values(), key=lambda row: row["id"])
-    _write_jsonl(master_path, masters)
+    write_jsonl(master_path, masters)
     failures = sorted(failure_by_id.values(), key=lambda row: row["id"])
-    _write_jsonl(failed_path, failures)
+    write_jsonl(failed_path, failures)
     graph_records = []
     solve_records = []
     for master in masters:
@@ -245,8 +246,8 @@ def main() -> None:
         solve_records.append(solve)
     graph_path = output_dir / "medium_sft_graph_provisional.jsonl"
     solve_path = output_dir / "medium_sft_solve_code_provisional.jsonl"
-    _write_jsonl(graph_path, graph_records)
-    _write_jsonl(solve_path, solve_records)
+    write_jsonl(graph_path, graph_records)
+    write_jsonl(solve_path, solve_records)
 
     manifest = _build_manifest(
         records,
@@ -422,27 +423,6 @@ def _build_manifest(
             "Do not train on these files until private hidden verifier execution passes."
         ),
     }
-
-
-def _read_jsonl(
-    path: Path,
-    *,
-    missing_ok: bool = False,
-) -> List[Dict[str, Any]]:
-    if not path.is_file():
-        if missing_ok:
-            return []
-        raise FileNotFoundError(path)
-    with path.open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 def _write_json(path: Path, value: Dict[str, Any]) -> None:

@@ -10,8 +10,9 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Sequence
+from typing import Any, Dict, Mapping, Sequence
 
+from fsg_rl.datasets import check_training_record, read_jsonl, write_jsonl
 from fsg_rl.decomposition import validate_function_graph
 from fsg_rl.schemas import FunctionGraph
 from fsg_rl.verifier_bundle import strip_private_implementations
@@ -39,12 +40,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
-    medium = _read_jsonl(Path(args.medium_accepted))
-    medium_stage = _read_jsonl(Path(args.medium_stage))
-    pool_validation = _read_jsonl(Path(args.medium_pool_validation))
-    pool_test = _read_jsonl(Path(args.medium_pool_test))
-    omni_train = _read_jsonl(Path(args.omni_train))
-    omni_validation = _read_jsonl(Path(args.omni_validation))
+    medium = read_jsonl(Path(args.medium_accepted))
+    medium_stage = read_jsonl(Path(args.medium_stage))
+    pool_validation = read_jsonl(Path(args.medium_pool_validation))
+    pool_test = read_jsonl(Path(args.medium_pool_test))
+    omni_train = read_jsonl(Path(args.omni_train))
+    omni_validation = read_jsonl(Path(args.omni_validation))
 
     result = build_combined_splits(
         medium,
@@ -68,7 +69,7 @@ def main() -> None:
         "combined_grpo_validation": output_dir / "combined_grpo_validation.jsonl",
     }
     for key, path in paths.items():
-        _write_jsonl(path, result[key])
+        write_jsonl(path, result[key])
 
     manifest = dict(result["audit"])
     manifest["outputs"] = {key: str(path) for key, path in paths.items()}
@@ -109,7 +110,10 @@ def build_combined_splits(
     _require_disjoint("medium", set(medium), "Omni validation", set(omni_validation_by_id))
 
     for row in medium.values():
+        check_training_record(row)
         _validate_verifier_record(row, require_private=True)
+    for row in omni_train_by_id.values():
+        check_training_record(row)
     for row in list(omni_train_by_id.values()) + list(omni_validation_by_id.values()):
         _validate_verifier_record(row, require_private=False)
 
@@ -308,21 +312,6 @@ def _contains_forbidden_key(value: Any, forbidden: set[str]) -> bool:
     if isinstance(value, list):
         return any(_contains_forbidden_key(child, forbidden) for child in value)
     return False
-
-
-def _read_jsonl(path: Path) -> list[Dict[str, Any]]:
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    with path.open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, rows: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for row in rows:
-            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 def _write_json(path: Path, value: Dict[str, Any]) -> None:

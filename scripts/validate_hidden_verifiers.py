@@ -6,8 +6,8 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
 
+from fsg_rl.datasets import read_jsonl, write_jsonl
 from fsg_rl.tool_execution import ToolExecutor
 from fsg_rl.verifier_bundle import strip_private_implementations
 from fsg_rl.verifier_execution import validate_compiled_verifier_record
@@ -28,7 +28,7 @@ def main() -> None:
     parser.add_argument("--local-memory-max", default="8g")
     args = parser.parse_args()
 
-    rows = _read_jsonl(Path(args.input))
+    rows = read_jsonl(Path(args.input))
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     executor = ToolExecutor(
@@ -78,8 +78,8 @@ def main() -> None:
 
     accepted_path = output_dir / "hidden_verifier_validated.jsonl"
     rejected_path = output_dir / "hidden_verifier_execution_rejected.jsonl"
-    _write_jsonl(accepted_path, accepted)
-    _write_jsonl(rejected_path, rejected)
+    write_jsonl(accepted_path, accepted)
+    write_jsonl(rejected_path, rejected)
     manifest = {
         "teacher_accepted_input": len(rows),
         "execution_validated": len(accepted),
@@ -93,19 +93,6 @@ def main() -> None:
         encoding="utf-8",
     )
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    with path.open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    temporary.replace(path)
 
 
 if __name__ == "__main__":
