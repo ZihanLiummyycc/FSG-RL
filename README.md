@@ -12,7 +12,7 @@ The released benchmark includes the paper's SFT and GRPO training records and a 
 
 ## Repository map
 
-| Paper stage | Code | Historical config | Released adapter |
+| Paper stage | Code | Training template or evaluation record | Released adapter |
 | --- | --- | --- | --- |
 | Graph-construction SFT | `scripts/train_sft.py`, `fsg_rl/sft_data.py` | `config/sft_terra_bs4_e3_config.json` | Stage-1 weights are not in this backup |
 | Executable-solving SFT | `scripts/train_sft.py`, `fsg_rl/code_sft.py` | `config/stage2_code_sft.json` | `stage2_sft` |
@@ -21,22 +21,48 @@ The released benchmark includes the paper's SFT and GRPO training records and a 
 | Teacher-scored GRPO | `fsg_rl/teacher.py`, `fsg_rl/reward.py` | `config/grpo_teacher_judge_hard60.json` | `teacher_judge` |
 | Locked evaluation | `scripts/evaluate_executable_sft.py`, `scripts/compare_locked_eval.py` | `reproducibility/protocol_manifest.json` | — |
 
-Data preparation is in `scripts/prepare_*.py`; hidden-verifier generation and validation are in `scripts/generate_hidden_verifiers.py` and `scripts/validate_hidden_verifiers.py`. The historical server launcher and per-model summaries are retained in `reproducibility/`. The launcher contains original `/root/jjm/math` paths and must be adapted to a new environment. Historical JSON configs likewise contain server paths and are not portable without editing.
+Use `scripts/prepare_*.py` to build datasets. The hidden-verifier pipeline uses `scripts/generate_hidden_verifiers.py` followed by `scripts/validate_hidden_verifiers.py`. Run scripts from the repository root with `python -m scripts.<name>` so Python can import `fsg_rl`.
 
 ## Setup and checks
 
-The model base is [Qwen/Qwen3.5-9B-Base](https://huggingface.co/Qwen/Qwen3.5-9B-Base), which is **not** included in the LoRA releases. Use a Python environment with compatible PyTorch, Transformers 5, PEFT, and the dependencies in `requirements.txt`. Training and local evaluation were run on Linux A100 GPUs; local code execution is resource-limited and should only be used with appropriately isolated infrastructure.
+The LoRA releases require [Qwen/Qwen3.5-9B-Base](https://huggingface.co/Qwen/Qwen3.5-9B-Base) separately. The original runs used Linux and A100 GPUs. Install compatible versions of PyTorch, Transformers 5 and PEFT in a Python environment.
 
 ```bash
 python -m pip install -r requirements.txt
 PYTHONPATH=. python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The original frozen evaluation required the full private scoring records, which are not in this GitHub repository. The public evaluation input is deliberately separated from answers and verifier tests. `scripts/export_public_eval.py` documents and checks that split. No API key is stored here; teacher training reads `TEACHER_API_KEY` from the environment.
+## Training
+
+The templates in `config/` resolve data, output and explicit local model paths relative to the JSON file. Place the training files and adapters at the listed paths or edit the templates to point to your copies. Use a fresh output directory for each run. GRPO checks for existing trajectories and summaries, including per-rank files, before loading the model.
+
+For SFT, use `python -m scripts.train_sft --config config/sft_terra_bs4_e3_config.json` for the first stage. The second stage uses `config/stage2_code_sft.json` and requires a first-stage checkpoint. To start GRPO directly, set both adapter paths to the released executable-solving SFT adapter.
+
+Use the same two-GPU command for all three GRPO stages. Substitute the corresponding config from the table above.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 python -m torch.distributed.run --standalone --nproc_per_node=2 \
+  main.py --mode train --config config/grpo_medium_omni_v1_2gpu.json
+```
+
+For the two teacher continuations, set `teacher.api.base_url` to a trusted endpoint, review `teacher.api.model` and supply `TEACHER_API_KEY` through the environment. The endpoint is blank by default. The optional `scripts/check_teacher_api.py` diagnostic sends a live request. Training no longer runs this probe automatically.
+
+## Evaluation
+
+The GRPO templates and executable evaluator default to Docker. Have Docker running and the `python:3.11-slim` image available before executing model code. The evaluator's `--backend local_limited` option executes Python on the host. Use it only with trusted code on isolated infrastructure. Resuming requires the same backend. Results without a backend field use the historical `local_limited` setting.
+
+The public Eval400 inputs omit gold answers and private verifier tests. `scripts/export_public_eval.py` checks this boundary. The following example requires a private scoring JSONL file with both graphs and gold answers. Set `SCORING_JSONL` and `ADAPTER_DIR` to your own paths.
+
+```bash
+python -m scripts.evaluate_executable_sft --data "$SCORING_JSONL" \
+  --adapter "stage2=$ADAPTER_DIR" --output-dir outputs/eval --resume
+```
+
+Use `scripts/compare_locked_eval.py` for paired comparisons on the locked set. For sampled training trajectories, `scripts/compare_sampled_grpo.py` checks that both runs have the same problem IDs and number of samples per problem.
 
 ## Reproducibility notes
 
-The original protocol manifest records hashes for the 400-item scoring file, four adapters, evaluator, rollout implementation, and decoding settings. The historical main-GRPO config sets `beta_kl=0.03`; the two teacher continuations set `beta_kl=0.05`. The paper's latest draft should be checked against these recorded values before publication. The official reported stage comparison is in `reproducibility/statistical_report.md`.
+The [original release](https://github.com/ZihanLiummyycc/FSG-RL/tree/b4ee4f57cee3529dcb6cb622d021f0b6681c64ac) contains the evaluator, rollout and comparison files matching the three individual code hashes in [the frozen manifest](reproducibility/protocol_manifest.json). The archived launcher in `reproducibility/` assumes the original server layout and host execution. Current templates use relative paths and Docker, so new runs should record their own settings and hashes. The main run uses `beta_kl=0.03` and both teacher continuations use `beta_kl=0.05`. See the [reported stage comparison](reproducibility/statistical_report.md).
 
 ## Released artifacts
 
