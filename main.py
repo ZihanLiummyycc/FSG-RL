@@ -19,7 +19,6 @@ from fsg_rl.distributed_training import (
     merge_rank_jsonl,
     shard_indexed,
 )
-from fsg_rl.evaluation_provenance import sha256
 from fsg_rl.grpo import GRPOTrainer
 from fsg_rl.memory import MemoryBank
 from fsg_rl.metrics import summarize_metrics
@@ -53,8 +52,7 @@ def run(
 ) -> Dict[str, Any]:
     distributed = distributed or DistributedContext()
     validate_config(config, mode)
-    if mode == "train":
-        _check_training_outputs(config)
+    _check_outputs(config)
     experiment = config.get("experiment", {})
     if mode == "train" and experiment:
         expected_world_size = int(experiment.get("world_size", distributed.world_size))
@@ -62,14 +60,11 @@ def run(
             raise ValueError(f"Matched experiment requires world_size={expected_world_size}")
         if importlib.util.find_spec("sympy") is None:
             raise RuntimeError("Matched experiments require sympy for mathematical answer equivalence")
-        expected_data_hash = experiment.get("data_sha256")
-        if expected_data_hash:
-            data_path = Path(config["dataset"]["algorithm_problem_dataset_path"])
-            if sha256(data_path) != expected_data_hash:
-                raise ValueError("Training data changed after preparing the matched experiment")
     started = time.monotonic()
     all_problems = load_dataset(config, for_training=mode == "train")
     indexed_problems, dropped_problems = shard_indexed(all_problems, distributed)
+    if not indexed_problems:
+        raise ValueError("Need at least one problem per worker after dataset filtering")
     if experiment.get("input_protocol") == "question_only_v1":
         from fsg_rl.question_only import run_question_only
 
@@ -95,7 +90,7 @@ def run(
     num_rollouts = int(config.get("rollout", {}).get("num_rollouts", 1))
     problem_summaries: List[Dict[str, Any]] = []
     metric_summaries: List[Dict[str, Any]] = []
-    _initialize_trajectory_file(config, overwrite=mode == "inference")
+    _initialize_trajectory_file(config)
 
     for local_problem_index, (problem_index, problem) in enumerate(indexed_problems):
         problem_started = time.monotonic()
@@ -531,23 +526,22 @@ def _append_mistake_notebook(
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def _check_training_outputs(config: Dict[str, Any]) -> None:
+def _check_outputs(config: Dict[str, Any]) -> None:
     output = config.get("output", {})
     for key in ("trajectory_path", "summary_path"):
         if output.get(key):
             path = Path(output[key]).expanduser()
             if path.exists():
-                raise FileExistsError(f"Refusing to overwrite training output: {path}")
+                raise FileExistsError(f"Refusing to overwrite existing output: {path}")
 
 
-def _initialize_trajectory_file(config: Dict[str, Any], *, overwrite: bool) -> None:
+def _initialize_trajectory_file(config: Dict[str, Any]) -> None:
     raw_path = config.get("output", {}).get("trajectory_path")
     if not raw_path:
         return
     path = Path(str(raw_path)).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w" if overwrite else "x", encoding="utf-8"):
-        pass
+    path.touch(exist_ok=False)
 
 
 def _append_trajectory(config: Dict[str, Any], problem_summary: Dict[str, Any]) -> None:
@@ -633,9 +627,9 @@ def main() -> None:
     try:
         config_path = Path(args.config).expanduser().resolve()
         config = load_config(config_path)
-        if distributed.enabled and args.mode == "train":
+        if distributed.enabled:
             # Check merged outputs before replacing their paths with this rank's paths.
-            _check_training_outputs(config)
+            _check_outputs(config)
         base_paths = configure_distributed_paths(config, distributed)
         summary = run(config, args.mode, distributed)
 
