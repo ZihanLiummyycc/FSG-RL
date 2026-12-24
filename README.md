@@ -16,7 +16,6 @@ FSG-RL represents a math problem as a graph of smaller tasks. The model writes a
 | [Stage-2 SFT](https://huggingface.co/ZihanLiummyycc/FSG-RL-Stage2-SFT) | 86.00% | 61.75% | 41.50% | 43.25% | 32.25% |
 | [Main GRPO](https://huggingface.co/ZihanLiummyycc/FSG-RL-Main-GRPO) | 90.25% | 65.75% | 63.75% | 67.50% | 52.25% |
 | [+ Feedback GRPO](https://huggingface.co/ZihanLiummyycc/FSG-RL-Feedback-GRPO) | 90.75% | 67.00% | 63.75% | 69.00% | 53.50% |
-| GPT-5.6 Sol (API, pending) | — | — | — | — | — |
 
 - **Exec.** All required Python functions run.
 - **Tests** All hidden tests pass.
@@ -26,7 +25,7 @@ FSG-RL represents a math problem as a graph of smaller tasks. The model writes a
 
 Main GRPO improved answer accuracy by **24.25 percentage points** over Stage-2 SFT (173 to 270 correct) and full success by **20.00 points** (129 to 209).
 
-The Qwen Base row comes from Table 3 and uses no adapter. The [archived evaluation summaries](https://github.com/ZihanLiummyycc/FSG-RL/blob/273d633a0dee6db432086962d36c4e725f8b3abf/reproducibility/comparison.json) cover the four adapters only. The paper lists the API result as pending.
+The Qwen Base row comes from Table 3 and uses no adapter. The [archived evaluation summaries](https://github.com/ZihanLiummyycc/FSG-RL/blob/273d633a0dee6db432086962d36c4e725f8b3abf/reproducibility/comparison.json) cover the four adapters only.
 
 **Teacher continuations (§3.3).** [Judge-v2](https://huggingface.co/ZihanLiummyycc/FSG-RL-Teacher-Judge-GRPO) reached 68.25% answer accuracy and 52.75% full success. Its execution, hidden-test and backward consistency rates were 91.00%, 66.50% and 63.25%. Feedback and Judge-v2 improved answer accuracy over Main GRPO by 1.50 and 0.75 percentage points, respectively. Neither gain was statistically significant in the [paired comparisons](https://github.com/ZihanLiummyycc/FSG-RL/blob/273d633a0dee6db432086962d36c4e725f8b3abf/reproducibility/statistical_report.md).
 
