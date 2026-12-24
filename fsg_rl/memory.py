@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .api_client import ChatAPIConfig, OpenAICompatibleChatClient
 from .datasets import load_json_records
@@ -23,6 +23,8 @@ class MemoryBank:
         self.config = config
         section = config.get("memory", {})
         self.top_k = int(section.get("top_k", 5))
+        if self.top_k < 0:
+            raise ValueError("memory.top_k must be non-negative")
         self.keyword_weight = float(section.get("keyword_weight", 0.5))
         self.embedding_weight = float(section.get("embedding_weight", 0.5))
         self.embedding_model_name = section.get("embedding_model")
@@ -40,6 +42,8 @@ class MemoryBank:
         self._load_persistent_state()
 
     def retrieve(self, problem: Problem) -> MemoryContext:
+        if self.top_k == 0:
+            return MemoryContext()
         query_text = problem.text + " " + " ".join(problem.metadata.get("keywords", []))
         return MemoryContext(
             theorem_items=self._rank(self.theorem_items, query_text, "theorem"),
@@ -186,7 +190,7 @@ class MemoryBank:
             for keyword, embedding in zip(keyword_scores, embedding_scores)
         ]
         ranked = sorted(zip(combined, items), key=lambda pair: pair[0], reverse=True)
-        candidates = [item for _, item in ranked[: max(self.top_k * 2, self.top_k)]]
+        candidates = [item for _, item in ranked[: self.top_k * 2]]
         if self._reranker and len(candidates) > 1:
             candidates = self._api_rerank(query_text, memory_type, candidates)
         return candidates[: self.top_k]

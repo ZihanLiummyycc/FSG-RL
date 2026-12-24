@@ -146,12 +146,10 @@ def _bounded_execution(
                 counts = test_kinds.setdefault(kind, {"passed": 0, "total": 0})
                 counts["total"] += 1
                 counts["passed"] += int(bool(test.get("passed")))
-            stderr = str(result.get("stderr", ""))
             node_results[node_id] = {
                 "executable": bool(result.get("executable", False)),
                 "timeout": bool(result.get("timeout", False)),
                 "runtime_seconds": float(result.get("runtime_seconds", 0.0)),
-                "error_summary": _last_nonempty_line(stderr),
                 "test_summary": test_kinds,
             }
         return {
@@ -174,36 +172,18 @@ def _bounded_verification(
     include_private: bool = False,
 ) -> Dict[str, Any]:
     payload = verification.to_dict()
-    if include_private:
-        return payload
-    safe_failure_keys = {
-        "type",
-        "node",
-        "edge",
-        "relation_type",
-        "equivalence_method",
-        "equivalence_error",
-        "error_type",
-    }
-    payload["failures"] = [
-        {
-            key: value
-            for key, value in dict(failure).items()
-            if key in safe_failure_keys
-        }
-        for failure in payload.get("failures", [])
-    ]
+    if not include_private:
+        payload["failures"] = public_failure_summaries(verification)
     return payload
 
 
-def _last_nonempty_line(text: str) -> str:
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    line = lines[-1]
-    if "<hidden-test" in line:
-        return "hidden test execution failed"
-    return line[-500:]
+def public_failure_summaries(verification: VerificationResult) -> list[Dict[str, Any]]:
+    """Keep answers, private tests and raw exception text out of feedback prompts."""
+    allowed = {"type", "node", "edge", "relation_type", "equivalence_method", "error_type"}
+    return [
+        {key: value for key, value in failure.items() if key in allowed}
+        for failure in verification.failures
+    ]
 
 
 def _bounded_memory(memory_context: MemoryContext | None) -> Dict[str, Any]:
