@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
+from .datasets import problem_id_suffix, sampling_key
 from .decomposition import validate_function_graph
 from .parsing import parse_tagged_function_spans
 from .schemas import FunctionGraph
@@ -24,21 +24,19 @@ def canonicalize_omni_record(row: Dict[str, Any]) -> Dict[str, Any]:
     answer = str(row.get("answer", "")).strip()
     if not problem or not solution or not answer:
         raise ValueError("Omni-MATH row needs non-empty problem, solution, and answer")
-    problem_hash = hashlib.sha256(problem.encode("utf-8")).hexdigest()
     domains = row.get("domain", [])
     if isinstance(domains, str):
         domains = [domains]
     if not isinstance(domains, list):
         domains = []
     return {
-        "id": f"omni_math_{problem_hash[:16]}",
+        "id": f"omni_math_{problem_id_suffix(problem)}",
         "problem": problem,
         "reference_solution": solution,
         "gold_answer": answer,
         "domain": [str(value) for value in domains],
         "difficulty": row.get("difficulty"),
         "source": str(row.get("source", "Omni-MATH")),
-        "problem_sha256": problem_hash,
     }
 
 
@@ -62,13 +60,13 @@ def deterministic_stratified_sample(
         count = int(math.floor(exact))
         allocation[key] = count
         allocated += count
-        remainders.append((exact - count, _stable_hash(str(key), seed), key))
+        remainders.append((exact - count, sampling_key(str(key), seed), key))
     for _, _, key in sorted(remainders, reverse=True)[: target - allocated]:
         allocation[key] += 1
 
     selected_ids = set()
     for key, values in strata.items():
-        ranked = sorted(values, key=lambda row: _stable_hash(row["id"], seed))
+        ranked = sorted(values, key=lambda row: sampling_key(row["id"], seed))
         selected_ids.update(row["id"] for row in ranked[: allocation[key]])
 
     selected = sorted(
@@ -268,10 +266,6 @@ def _tokens(text: str) -> set[str]:
     return set(re.findall(r"[A-Za-z][A-Za-z0-9_]*|\d+", text.lower()))
 
 
-def _stable_hash(value: str, seed: int) -> str:
-    return hashlib.sha256(f"{seed}:{value}".encode("utf-8")).hexdigest()
-
-
 def _stratum(record: Dict[str, Any]) -> Tuple[str, str]:
     domain = "other"
     values = record.get("domain", [])
@@ -301,7 +295,6 @@ def _sft_metadata(master: Dict[str, Any]) -> Dict[str, Any]:
         "domain": master.get("domain", []),
         "difficulty": master.get("difficulty"),
         "original_source": master.get("source"),
-        "problem_sha256": master.get("problem_sha256"),
     }
 
 

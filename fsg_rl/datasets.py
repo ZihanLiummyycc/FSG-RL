@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import random
 from pathlib import Path
@@ -13,6 +14,16 @@ from .schemas import JsonDict, Problem
 
 class DatasetError(ValueError):
     """Raised when a configured dataset cannot be parsed or validated."""
+
+
+def problem_id_suffix(problem: str) -> str:
+    """Keep problem IDs compatible with the released graphs and trajectories."""
+    return sha256(problem.encode("utf-8")).hexdigest()[:16]
+
+
+def sampling_key(value: str, seed: int) -> bytes:
+    """Preserve the seeded ordering used to select the released splits."""
+    return sha256(f"{seed}:{value}".encode("utf-8")).digest()
 
 
 def check_training_record(row: JsonDict) -> None:
