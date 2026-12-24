@@ -1,13 +1,42 @@
 from __future__ import annotations
 
+from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 
+from fsg_rl.configuration import ConfigurationError
 from fsg_rl.sandbox_safety import SandboxSafetyError, validate_python_code
 from fsg_rl.tool_execution import ToolExecutor, _parse_memory_bytes, _values_equal
 
 
 class UnshareSandboxTests(unittest.TestCase):
+    @patch("fsg_rl.tool_execution.subprocess.run")
+    def test_unavailable_docker_fails_before_evaluation(self, run):
+        run.side_effect = subprocess.CalledProcessError(1, ["docker", "image", "inspect"])
+        with self.assertRaisesRegex(RuntimeError, "Cannot inspect Docker image"):
+            ToolExecutor({})
+
+    @patch("fsg_rl.tool_execution.subprocess.run")
+    def test_docker_checks_the_configured_image_and_never_auto_pulls(self, run):
+        executor = ToolExecutor({"sandbox": {"docker_image": "local-python"}})
+        self.assertEqual(run.call_args.args[0], ["docker", "image", "inspect", "local-python"])
+        command, _ = executor._command(Path("candidate.py"), Path("/tmp/work"), "test")
+        self.assertIn("--pull=never", command)
+        self.assertEqual(command[command.index("--network") + 1], "none")
+
+    def test_unknown_backend_is_rejected_by_executor(self):
+        with self.assertRaisesRegex(ConfigurationError, "sandbox.backend"):
+            ToolExecutor({"sandbox": {"backend": "doker"}})
+
+    def test_local_execution_requires_explicit_boolean_opt_in(self):
+        for backend in ("local_limited", "subprocess"):
+            for value in (False, "false", "true", 1, None):
+                with self.subTest(backend=backend, value=value):
+                    sandbox = {"backend": backend, "allow_unsafe_subprocess": value}
+                    with self.assertRaisesRegex(ConfigurationError, "allow_unsafe_subprocess"):
+                        ToolExecutor({"sandbox": sandbox})
+
     def test_rejects_file_access_and_dynamic_dunder(self):
         with self.assertRaises(SandboxSafetyError):
             validate_python_code("open('/etc/passwd').read()")
@@ -25,8 +54,8 @@ class UnshareSandboxTests(unittest.TestCase):
             }
         )
         command, _ = executor._command(
-            script_path=__import__("pathlib").Path("/tmp/work/candidate.py"),
-            directory=__import__("pathlib").Path("/tmp/work"),
+            script_path=Path("/tmp/work/candidate.py"),
+            directory=Path("/tmp/work"),
             container_name=None,
         )
         self.assertIn("--net", command)

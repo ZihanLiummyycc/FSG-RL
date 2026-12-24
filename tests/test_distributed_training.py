@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+import main as pipeline
 from fsg_rl.distributed_training import (
     DistributedContext,
     merge_distributed_summaries,
@@ -15,6 +18,37 @@ from fsg_rl.grpo import GRPOTrainer
 
 
 class DistributedTrainingTests(unittest.TestCase):
+    def test_training_refuses_existing_merged_and_rank_outputs_before_loading_data(self):
+        context = DistributedContext(True, 1, 1, 2)
+        with TemporaryDirectory() as directory:
+            for name in ("trajectories.jsonl", "summary.json"):
+                base = Path(directory) / name
+                for existing in (base, ranked_path(base, 1)):
+                    with self.subTest(path=existing):
+                        existing.write_text("previous run", encoding="utf-8")
+                        config = {
+                            "dataset": {"algorithm_problem_dataset_path": "unused.jsonl"},
+                            "policy": {"backend": "transformers", "model_name_or_path": "model"},
+                            "rollout": {"num_rollouts": 2},
+                            "decomposition": {"backend": "dataset"},
+                            "output": {
+                                "trajectory_path": str(Path(directory) / "trajectories.jsonl"),
+                                "summary_path": str(Path(directory) / "summary.json"),
+                            },
+                        }
+                        with (
+                            patch("sys.argv", ["main.py", "--config", "config.json", "--mode", "train"]),
+                            patch.object(pipeline, "load_config", return_value=config),
+                            patch.object(pipeline, "initialize_distributed", return_value=context),
+                            patch.object(pipeline, "finalize_distributed"),
+                            patch.object(pipeline, "load_dataset") as load,
+                            self.assertRaisesRegex(FileExistsError, "training output"),
+                        ):
+                            pipeline.main()
+                        load.assert_not_called()
+                        self.assertEqual(existing.read_text(encoding="utf-8"), "previous run")
+                        existing.unlink()
+
     def test_two_way_shard_uses_all_866_rows(self):
         values = list(range(866))
         shards = []

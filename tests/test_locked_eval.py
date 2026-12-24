@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).parents[1]
@@ -209,6 +210,38 @@ class LockedEvalTests(unittest.TestCase):
         self.assertEqual(first["final_answer_correct"]["regressed"], 0)
         self.assertIn("holm_adjusted_p", first["final_answer_correct"])
 
+    def test_evaluator_requires_explicit_host_execution(self):
+        for backend in ("docker", "local_limited"):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as directory:
+                data = Path(directory) / "rows.jsonl"
+                data.write_text('{"id":"a"}\n', encoding="utf-8")
+                argv = [
+                    "evaluate_executable_sft.py", "--data", str(data),
+                    "--adapter", "model=path", "--output-dir", directory,
+                ]
+                if backend == "local_limited":
+                    argv.extend(["--backend", backend])
+                with (
+                    patch("sys.argv", argv),
+                    patch.object(evaluate, "ToolExecutor", side_effect=RuntimeError("stop")) as init,
+                    self.assertRaisesRegex(RuntimeError, "stop"),
+                ):
+                    evaluate.main()
+                sandbox = init.call_args.args[0]["sandbox"]
+                self.assertEqual(sandbox["backend"], backend)
+                self.assertIs(sandbox["allow_unsafe_subprocess"], backend == "local_limited")
+
+    def test_resume_rejects_mixed_execution_backends_including_legacy_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.jsonl"
+            for fields in ({}, {"execution_backend": "unshare"}):
+                row = {"id": "a", "adapter": "model", **fields}
+                path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "backend mismatch"):
+                    evaluate._load_resumable_results(
+                        path, label="model", expected_ids={"a"}, retry_errors=False, backend="docker",
+                    )
+
     def test_resume_loader_rejects_adapter_mismatch_and_retries_errors(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "results.jsonl"
@@ -224,6 +257,7 @@ class LockedEvalTests(unittest.TestCase):
                 label="model",
                 expected_ids={"a"},
                 retry_errors=True,
+                backend="local_limited",
             )
             self.assertEqual(loaded, {})
             with self.assertRaisesRegex(ValueError, "adapter mismatch"):
@@ -232,6 +266,7 @@ class LockedEvalTests(unittest.TestCase):
                     label="other",
                     expected_ids={"a"},
                     retry_errors=False,
+                    backend="local_limited",
                 )
 
 

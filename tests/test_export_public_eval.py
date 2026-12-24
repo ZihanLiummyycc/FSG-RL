@@ -40,6 +40,16 @@ class PublicEvalExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Private graph keys"):
             MODULE.public_row(source)
 
+    def test_nested_private_verifier_and_solution_fields_are_rejected(self):
+        for key in (
+            "expected_value", "expected_values", "formula", "values",
+            "reference_code", "mutant_code", "reference_solution", "tagged_solution",
+            "verifier_implementations",
+        ):
+            graph = {"nodes": [{"verification_spec": {key: None}}]}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                MODULE.check_public_graph(graph)
+
 
 if __name__ == "__main__":
     unittest.main()
