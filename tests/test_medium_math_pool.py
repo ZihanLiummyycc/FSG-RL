@@ -8,6 +8,7 @@ from scripts.prepare_medium_math_pool import (
     canonicalize_gsm8k,
     canonicalize_math,
     canonicalize_mathqa,
+    deduplicate_records,
     extract_last_boxed_value,
     parse_mathqa_options,
 )
@@ -26,6 +27,12 @@ class MediumMathPoolTests(unittest.TestCase):
         self.assertIsNotNone(record)
         self.assertEqual(record["gold_answer"], "18")
         self.assertEqual(record["difficulty"], 3)
+        record = canonicalize_gsm8k({**row, "question": "abc"})
+        self.assertEqual(record["id"], "medium_openai_gsm8k_ba7816bf8f01cfea")
+
+    def test_deduplication_keeps_the_first_normalized_problem(self):
+        rows = [{"problem": text} for text in ("One plus two?", "ONE PLUS TWO", "One plus three")]
+        self.assertEqual(deduplicate_records(rows), [rows[0], rows[2]])
 
     def test_nested_boxed_value(self):
         self.assertEqual(

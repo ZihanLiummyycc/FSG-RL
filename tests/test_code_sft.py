@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from fsg_rl.code_sft import build_code_sft_record, build_replay_mix
+from fsg_rl.datasets import write_jsonl
+from scripts import prepare_code_sft
 
 
-def _private_record():
+def _private_record(problem_id="p1"):
     public_graph = {
-        "problem_id": "p1",
+        "problem_id": problem_id,
         "nodes": [
             {
                 "id": "f1",
@@ -53,7 +58,7 @@ def _private_record():
         "target_call": "double(5)"
     }
     return {
-        "id": "p1",
+        "id": problem_id,
         "text": "What is twice five?",
         "gold_answer": "10",
         "metadata": {
@@ -69,9 +74,9 @@ def _private_record():
     }
 
 
-def _master():
+def _master(problem_id="p1"):
     return {
-        "id": "p1",
+        "id": problem_id,
         "problem": "What is twice five?",
         "tagged_solution": (
             "<a_f1>Twice five is ten.</a_f1>"
@@ -81,6 +86,40 @@ def _master():
 
 
 class CodeSftTests(unittest.TestCase):
+    def test_prepare_rejects_locked_sources_and_validation_overlap_before_writing(self):
+        for case in ("train", "master", "replay", "private_overlap", "replay_overlap"):
+            with self.subTest(case=case), TemporaryDirectory() as directory:
+                root = Path(directory)
+                train = _private_record()
+                master = _master()
+                replay = {"id": "p2:graph", "metadata": {"source_problem_id": "p2"}}
+                if case == "train":
+                    train["metadata"]["do_not_train"] = True
+                elif case == "master":
+                    master["split"] = "locked_test_candidate"
+                elif case == "replay":
+                    replay["do_not_train"] = True
+                elif case == "replay_overlap":
+                    replay["metadata"]["source_problem_id"] = "p3"
+                validation_id = "p1" if case == "private_overlap" else "p3"
+                files = {
+                    "private-train": [train],
+                    "private-validation": [_private_record(validation_id)],
+                    "teacher-master": [master, _master("p3")],
+                    "graph-train": [replay],
+                    "solve-train": [{"id": "p2:solve"}],
+                }
+                output = root / "output"
+                argv = ["prepare_code_sft.py", "--output-dir", str(output)]
+                for flag, rows in files.items():
+                    path = root / f"{flag}.jsonl"
+                    write_jsonl(path, rows)
+                    argv.extend([f"--{flag}", str(path)])
+                expected = "overlap" if case.endswith("overlap") else "evaluation-only"
+                with patch("sys.argv", argv), self.assertRaisesRegex(ValueError, expected):
+                    prepare_code_sft.main()
+                self.assertFalse(output.exists())
+
     def test_builds_code_target_without_prompt_leakage(self):
         record = build_code_sft_record(_private_record(), _master())
         target = record["messages"][-1]["content"]
