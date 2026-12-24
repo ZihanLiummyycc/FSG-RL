@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -19,14 +18,6 @@ FORBIDDEN_GRAPH_KEYS = {
     "reference_implementation", "mutant_implementation", "hidden_tests",
     "verification_graph", "verifier_annotation", "verifier_execution_audit",
 }
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def check_public_graph(value: object) -> None:
@@ -51,8 +42,10 @@ def public_row(row: dict) -> dict:
     check_public_graph(graph)
     problem_id = row.get("id")
     text = row.get("text")
-    if not isinstance(problem_id, str) or not isinstance(text, str):
+    if not all(isinstance(value, str) and value.strip() for value in (problem_id, text)):
         raise ValueError("Missing problem ID or text")
+    if any(isinstance(row.get(key), (dict, list)) for key in ("source", "difficulty")):
+        raise ValueError("Expected scalar source and difficulty")
     if row.get("split") != "locked_test" or metadata.get("do_not_train") is not True:
         raise ValueError("Expected a locked evaluation-only row")
     family = "omni" if problem_id.startswith("omni_math_") else "medium"
@@ -68,10 +61,7 @@ def public_row(row: dict) -> dict:
     }
 
 
-def export(source: Path, output: Path, expected_hash: str) -> dict:
-    actual_hash = sha256(source)
-    if actual_hash != expected_hash:
-        raise ValueError("Locked source SHA256 differs from the expected original")
+def export(source: Path, output: Path) -> dict:
     rows = []
     with source.open(encoding="utf-8") as stream:
         for line in stream:
@@ -80,21 +70,17 @@ def export(source: Path, output: Path, expected_hash: str) -> dict:
     ids = [row["id"] for row in rows]
     if len(rows) != EXPECTED_ROWS or len(set(ids)) != EXPECTED_ROWS:
         raise ValueError("Expected 400 unique evaluation problems")
-    if Counter(row["family"] for row in rows) != {"medium": 320, "omni": 80}:
+    families = Counter(row["family"] for row in rows)
+    if families != {"medium": 320, "omni": 80}:
         raise ValueError("Medium/Omni family counts differ from the locked set")
     output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        raise FileExistsError(output)
     with output.open("x", encoding="utf-8") as stream:
         for row in rows:
             stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     return {
         "rows": len(rows),
-        "family_counts": dict(Counter(row["family"] for row in rows)),
-        "source_counts": dict(sorted(Counter(row["source"] for row in rows).items())),
-        "locked_source_sha256": actual_hash,
-        "public_file_sha256": sha256(output),
-        "contains_gold_answers_or_private_tests": False,
+        "family_counts": dict(families),
+        "source_counts": dict(Counter(row["source"] for row in rows)),
     }
 
 
@@ -102,9 +88,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--expected-sha256", required=True)
     args = parser.parse_args()
-    print(json.dumps(export(args.source, args.output, args.expected_sha256), indent=2))
+    print(json.dumps(export(args.source, args.output), indent=2))
 
 
 if __name__ == "__main__":

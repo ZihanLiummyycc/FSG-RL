@@ -37,6 +37,21 @@ def main() -> None:
     if not train_paths:
         parser.error("sft_data.train_files cannot be empty")
 
+    output_dir = resolve_path(
+        str(args.output_dir or training.get("output_dir", "../outputs/sft_qwen35_9b")),
+        config_path.parent,
+    )
+    epochs = int(training.get("epochs", 2))
+    save_each_epoch = bool(training.get("save_each_epoch", True))
+    if not args.dry_run:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        targets = [output_dir / "final", output_dir / "trainer_state.json"]
+        if save_each_epoch:
+            targets.extend(output_dir / f"epoch-{epoch}" for epoch in range(1, epochs + 1))
+        for path in targets:
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"Refusing to overwrite SFT output: {path}")
+
     train_records = _load_records(train_paths, for_training=True)
     validation_records = _load_records(validation_paths)
     seed = int(training.get("seed", 42))
@@ -47,6 +62,11 @@ def main() -> None:
 
     print(f"train_records={len(train_records)} validation_records={len(validation_records)}")
     print("Loading trainable Qwen policy...")
+    import torch
+
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
     policy = TransformersPolicy(config, trainable=True)
     tokenizer = policy.tokenizer
     max_seq_length = int(training.get("max_seq_length", 4096))
@@ -67,16 +87,11 @@ def main() -> None:
         print("Dry run passed: model loaded and SFT records tokenized; no update was run.")
         return
 
-    import torch
     from torch.utils.data import DataLoader
     from transformers import get_cosine_schedule_with_warmup
 
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
     batch_size = int(training.get("batch_size", 1))
     accumulation = int(training.get("gradient_accumulation_steps", 16))
-    epochs = int(training.get("epochs", 2))
     collator = make_sft_collator(tokenizer)
     generator = torch.Generator().manual_seed(seed)
     train_loader = DataLoader(
@@ -106,11 +121,6 @@ def main() -> None:
         num_warmup_steps=warmup_steps,
         num_training_steps=total_updates,
     )
-    output_dir = resolve_path(
-        str(args.output_dir or training.get("output_dir", "../outputs/sft_qwen35_9b")),
-        config_path.parent,
-    )
-    output_dir.mkdir(parents=True, exist_ok=True)
     device = _input_device(policy.model)
     log_every = int(training.get("log_every_updates", 5))
     max_grad_norm = float(training.get("max_grad_norm", 1.0))
@@ -154,7 +164,7 @@ def main() -> None:
             {"epoch": epoch, "global_update": global_update, "validation_loss": validation_loss}
         )
         print(f"epoch={epoch} validation_loss={validation_loss}")
-        if bool(training.get("save_each_epoch", True)):
+        if save_each_epoch:
             _save_checkpoint(policy, output_dir / f"epoch-{epoch}")
 
     _save_checkpoint(policy, output_dir / "final")
@@ -169,9 +179,8 @@ def main() -> None:
         "history": history,
         "config": str(config_path),
     }
-    (output_dir / "trainer_state.json").write_text(
-        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    with (output_dir / "trainer_state.json").open("x", encoding="utf-8") as stream:
+        json.dump(state, stream, ensure_ascii=False, indent=2)
     print(f"SFT complete. Final adapter: {output_dir / 'final'}")
 
 
@@ -221,7 +230,7 @@ def _evaluate(model: Any, loader: Any, device: Any) -> float | None:
 
 
 def _save_checkpoint(policy: TransformersPolicy, path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True)
     policy.model.save_pretrained(path, safe_serialization=True)
     policy.processor.save_pretrained(path)
 

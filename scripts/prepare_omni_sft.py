@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import threading
@@ -13,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from fsg_rl.api_client import ChatAPIConfig, OpenAICompatibleChatClient
-from fsg_rl.datasets import read_jsonl, write_jsonl
+from fsg_rl.datasets import read_jsonl, sampling_key, write_jsonl
 from fsg_rl.sft_data import (
     LexicalMemoryIndex,
     build_sft_records,
@@ -68,6 +67,15 @@ def main() -> None:
     selected, holdout = deterministic_stratified_sample(
         canonical, fraction=args.fraction, seed=args.seed
     )
+    master_path = output_dir / "omni_teacher_master.jsonl"
+    completed = {
+        record["id"]: record for record in read_jsonl(master_path, missing_ok=True)
+    }
+    if not completed.keys() <= {row["id"] for row in selected}:
+        raise ValueError(
+            "Teacher checkpoint contains problems outside the current sample. "
+            "Use the original sampling settings or a new output directory."
+        )
     write_jsonl(output_dir / "omni_selected_20pct.jsonl", selected)
     write_jsonl(output_dir / "omni_holdout_80pct.jsonl", holdout)
 
@@ -95,10 +103,6 @@ def main() -> None:
     if args.memory_jsonl:
         memory_index = LexicalMemoryIndex(read_jsonl(Path(args.memory_jsonl)))
 
-    master_path = output_dir / "omni_teacher_master.jsonl"
-    completed = {
-        record["id"]: record for record in read_jsonl(master_path, missing_ok=True)
-    }
     pending = [record for record in selected if record["id"] not in completed]
     if args.limit is not None:
         pending = pending[: args.limit]
@@ -233,10 +237,7 @@ def _write_sft_partitions(
     validation_fraction: float,
     seed: int,
 ) -> Dict[str, int]:
-    ranked = sorted(
-        masters,
-        key=lambda row: hashlib.sha256(f"{seed}:{row['id']}".encode()).hexdigest(),
-    )
+    ranked = sorted(masters, key=lambda row: sampling_key(row["id"], seed))
     validation_count = int(len(ranked) * validation_fraction + 0.5)
     validation_ids = {row["id"] for row in ranked[:validation_count]}
     partitions = {

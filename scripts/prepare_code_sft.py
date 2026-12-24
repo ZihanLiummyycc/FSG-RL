@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable
+from typing import Any, Dict
 
 from fsg_rl.code_sft import build_code_sft_record, build_replay_mix
-from fsg_rl.datasets import read_jsonl, write_jsonl
+from fsg_rl.datasets import check_training_record, read_jsonl, write_jsonl
 
 
 def main() -> None:
@@ -37,6 +36,9 @@ def main() -> None:
     if missing:
         raise ValueError(f"Teacher masters missing IDs: {sorted(missing)[:10]}")
 
+    for row in private_train:
+        check_training_record(row)
+        check_training_record(masters[row["id"]])
     code_train = [
         build_code_sft_record(row, masters[row["id"]])
         for row in private_train
@@ -59,6 +61,23 @@ def main() -> None:
         replay_per_task=replay_per_task,
     )
 
+    train_ids = set()
+    task_counts: Dict[str, int] = {}
+    for record in mixed_train:
+        check_training_record(record)
+        source_id = (
+            record.get("metadata", {}).get("source_problem_id")
+            or record.get("source_problem_id")
+            or str(record["id"]).split(":", 1)[0]
+        )
+        train_ids.add(str(source_id))
+        task = str(record.get("task", "unknown"))
+        task_counts[task] = task_counts.get(task, 0) + 1
+    validation_ids = {row["metadata"]["source_problem_id"] for row in code_validation}
+    overlap = train_ids & validation_ids
+    if overlap:
+        raise ValueError(f"SFT training and validation overlap on {sorted(overlap)[:10]}")
+
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -70,24 +89,15 @@ def main() -> None:
     write_jsonl(paths["code_validation"], code_validation)
     write_jsonl(paths["mixed_train"], mixed_train)
 
-    task_counts: Dict[str, int] = {}
-    for record in mixed_train:
-        task = str(record.get("task", "unknown"))
-        task_counts[task] = task_counts.get(task, 0) + 1
-    train_ids = {row["metadata"]["source_problem_id"] for row in code_train}
-    validation_ids = {
-        row["metadata"]["source_problem_id"] for row in code_validation
-    }
     manifest = {
         "code_train_rows": len(code_train),
         "code_validation_rows": len(code_validation),
         "mixed_train_rows": len(mixed_train),
         "mixed_task_counts": task_counts,
-        "code_train_validation_overlap": len(train_ids & validation_ids),
+        "code_train_validation_overlap": len(overlap),
         "code_repeats": args.code_repeats,
         "replay_per_task": replay_per_task,
         "seed": args.seed,
-        "mixed_id_sha256": _id_digest(mixed_train),
         "self_contained_code_prompt_rows": sum(
             _has_self_contained_prompt(record)
             for record in mixed_train
@@ -104,11 +114,6 @@ def main() -> None:
         encoding="utf-8",
     )
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
-
-
-def _id_digest(records: Iterable[Dict[str, Any]]) -> str:
-    value = "\n".join(sorted(str(record["id"]) for record in records))
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _has_self_contained_prompt(record: Dict[str, Any]) -> bool:

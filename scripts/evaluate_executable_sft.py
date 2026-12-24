@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from fsg_rl.datasets import read_jsonl, write_jsonl
+from fsg_rl.evaluation_io import check_resume, evaluation_config, file_info, saved_rows, write_json
 from fsg_rl.executable_eval import (
     check_exact_tags,
     check_python_signatures,
@@ -24,6 +25,8 @@ from fsg_rl.rollout import TransformersPolicy
 from fsg_rl.schemas import FunctionGraph, MemoryContext, Problem
 from fsg_rl.tool_execution import ToolExecutor
 from fsg_rl.verifier import Verifier
+
+ScoringRow = Tuple[Problem, FunctionGraph, FunctionGraph]
 
 
 def main() -> None:
@@ -61,20 +64,49 @@ def main() -> None:
         help="With --resume, rerun saved rows whose status is error.",
     )
     args = parser.parse_args()
+    if args.retry_errors and not args.resume:
+        parser.error("--retry-errors requires --resume")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive")
 
     data_path = Path(args.data).expanduser().resolve()
-    records = read_jsonl(data_path)
-    if args.limit is not None:
-        records = records[: args.limit]
+    data_info = file_info(data_path)
+    records = [_load_problem(row) for row in read_jsonl(data_path)[:args.limit]]
     if not records:
         raise SystemExit("Evaluation data is empty")
+    if len({problem.id for problem, _, _ in records}) != len(records):
+        raise ValueError("Evaluation data contains duplicate IDs")
     adapters = [_parse_adapter(value) for value in args.adapter]
     labels = {_safe_label(label) for label, _ in adapters}
     if len(labels) != len(adapters) or (len(adapters) == 2 and "paired" in labels):
         parser.error("Adapter labels must produce distinct output filenames")
 
     output_dir = Path(args.output_dir).expanduser().resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
+    config = {
+        "sandbox": {
+            "backend": args.backend,
+            "allow_unsafe_subprocess": args.backend == "local_limited",
+            "timeout_seconds": args.timeout_seconds,
+            "memory_fraction": args.memory_fraction,
+            "local_memory_max": args.local_memory_max,
+            "pids_limit": 32,
+        },
+        "verifier": {
+            "node_execution_weight": 0.25,
+            "node_test_weight": 0.50,
+            "node_property_weight": 0.25,
+        },
+    }
+    policies = {
+        label: evaluation_config(args.base_model, path, args.max_new_tokens, args.seed)
+        for label, path in adapters
+    }
+    check_resume(
+        output_dir / "evaluation_settings.json",
+        {"data": data_info, "limit": args.limit, "adapters": policies, **config},
+        output_dir.glob("*_results.jsonl"),
+        resume=args.resume,
+    )
     summaries: Dict[str, Any] = {}
     all_results: Dict[str, List[Dict[str, Any]]] = {}
     for label, adapter_path in adapters:
@@ -84,21 +116,12 @@ def main() -> None:
         print(f"Evaluating {label}: {adapter_path}", flush=True)
         results, summary = _evaluate_adapter(
             label=label,
-            adapter_path=adapter_path,
-            base_model=args.base_model,
+            config={**config, **policies[label]},
             records=records,
-            max_new_tokens=args.max_new_tokens,
-            backend=args.backend,
-            timeout_seconds=args.timeout_seconds,
-            memory_fraction=args.memory_fraction,
-            local_memory_max=args.local_memory_max,
-            seed=args.seed,
             result_path=result_path,
-            resume=args.resume,
             retry_errors=args.retry_errors,
         )
-        write_jsonl(result_path, results)
-        _write_json(output_dir / f"{safe_label}_summary.json", summary)
+        write_json(output_dir / f"{safe_label}_summary.json", summary)
         all_results[label] = results
         summaries[label] = summary
         print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
@@ -134,7 +157,7 @@ def main() -> None:
             "paired_transition_counts": transition_counts,
             "paired_results": str(paired_path),
         }
-    _write_json(output_dir / "comparison.json", comparison)
+    write_json(output_dir / "comparison.json", comparison)
     print("=" * 72, flush=True)
     print(json.dumps(comparison, ensure_ascii=False, indent=2), flush=True)
 
@@ -142,64 +165,17 @@ def main() -> None:
 def _evaluate_adapter(
     *,
     label: str,
-    adapter_path: str,
-    base_model: str,
-    records: List[Dict[str, Any]],
-    max_new_tokens: int,
-    timeout_seconds: float,
-    memory_fraction: float,
-    local_memory_max: str,
-    seed: int,
-    backend: str = "docker",
-    result_path: Path | None = None,
-    resume: bool = False,
-    retry_errors: bool = False,
+    config: Dict[str, Any],
+    records: List[ScoringRow],
+    result_path: Path,
+    retry_errors: bool,
 ) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    config = {
-        "policy": {
-            "backend": "transformers",
-            "model_name_or_path": base_model,
-            "adapter_name_or_path": adapter_path,
-            "dtype": "bfloat16",
-            "device_map": "auto",
-            "quantization": "4bit",
-            "trust_remote_code": False,
-        },
-        "rollout": {
-            "max_new_tokens": max_new_tokens,
-            "temperature": 0.0,
-            "top_p": 0.95,
-            "do_sample": False,
-            "enable_thinking": False,
-            "repetition_penalty": 1.0,
-            "seed": seed,
-        },
-        "sandbox": {
-            "backend": backend,
-            "allow_unsafe_subprocess": backend == "local_limited",
-            "timeout_seconds": timeout_seconds,
-            "memory_fraction": memory_fraction,
-            "local_memory_max": local_memory_max,
-            "pids_limit": 32,
-        },
-        "verifier": {
-            "node_execution_weight": 0.25,
-            "node_test_weight": 0.50,
-            "node_property_weight": 0.25,
-        },
-    }
-    record_ids = [str(row["id"]) for row in records]
-    if len(set(record_ids)) != len(record_ids):
-        raise ValueError("Evaluation data contains duplicate IDs")
-    saved_by_id: Dict[str, Dict[str, Any]] = {}
-    if resume and result_path is not None and result_path.is_file():
-        saved_by_id = _load_resumable_results(
-            result_path,
-            label=label,
-            expected_ids=set(record_ids),
-            retry_errors=retry_errors,
-            backend=backend,
-        )
+    backend = config["sandbox"]["backend"]
+    record_ids = [problem.id for problem, _, _ in records]
+    saved_by_id = saved_rows(
+        result_path, record_ids, adapter=label, execution_backend=backend, retry_errors=retry_errors,
+    )
+    if saved_by_id:
         print(
             f"Resuming {label}: completed={len(saved_by_id)}/{len(records)}",
             flush=True,
@@ -215,7 +191,7 @@ def _evaluate_adapter(
     policy = TransformersPolicy(config, trainable=False)
     try:
         for index, source in enumerate(records, start=1):
-            row_id = str(source["id"])
+            row_id = source[0].id
             if row_id in saved_by_id:
                 continue
             result = _evaluate_one(
@@ -233,8 +209,7 @@ def _evaluate_adapter(
                 for value in record_ids
                 if value in saved_by_id
             ]
-            if result_path is not None:
-                write_jsonl(result_path, ordered_partial)
+            write_jsonl(result_path, ordered_partial)
             succeeded = sum(
                 bool(item.get("full_success")) for item in ordered_partial
             )
@@ -258,7 +233,7 @@ def _evaluate_adapter(
 
 
 def _evaluate_one(
-    source: Dict[str, Any],
+    source: ScoringRow,
     *,
     label: str,
     policy: TransformersPolicy,
@@ -266,9 +241,9 @@ def _evaluate_one(
     verifier: Verifier,
     rollout_index: int,
 ) -> Dict[str, Any]:
-    problem_id = str(source["id"])
+    problem, public_graph, hidden_graph = source
     base_result: Dict[str, Any] = {
-        "id": problem_id,
+        "id": problem.id,
         "adapter": label,
         "status": "error",
         "tags_exact": False,
@@ -287,9 +262,8 @@ def _evaluate_one(
         },
     }
     try:
-        problem, public_graph, hidden_graph = _load_problem(source)
         rollout = policy.rollout(
-            problem,
+            Problem(id=problem.id, text=problem.text, split=problem.split),
             public_graph,
             MemoryContext(),
             rollout_index=rollout_index,
@@ -353,7 +327,7 @@ def _evaluate_one(
                 "final_answer_correct",
             )
         )
-    except Exception as exc:  # Keep all 17 rows auditable even if one fails.
+    except Exception as exc:
         base_result["error"] = {
             "type": type(exc).__name__,
             "message": str(exc),
@@ -361,28 +335,29 @@ def _evaluate_one(
     return base_result
 
 
-def _load_problem(
-    source: Dict[str, Any],
-) -> tuple[Problem, FunctionGraph, FunctionGraph]:
-    metadata = source.get("metadata", {})
+def _load_problem(source: Dict[str, Any]) -> ScoringRow:
+    metadata = source.get("metadata") or {}
     public_data = metadata.get("function_graph")
     hidden_data = metadata.get("verification_graph")
     if not isinstance(public_data, dict) or not isinstance(hidden_data, dict):
-        raise ValueError("Evaluation row needs public function_graph and verification_graph")
+        raise ValueError(
+            "Scoring requires metadata.function_graph and metadata.verification_graph. "
+            "Public Eval400 inputs lack private scoring data."
+        )
     public_graph = FunctionGraph.from_dict(public_data)
     hidden_graph = FunctionGraph.from_dict(hidden_data)
     public_ids = [node.id for node in public_graph.nodes]
     hidden_ids = [node.id for node in hidden_graph.nodes]
     if public_ids != hidden_ids:
         raise ValueError("Public and hidden graph node order differs")
-    problem = Problem(
-        id=str(source["id"]),
-        text=str(source.get("text", source.get("problem", ""))).strip(),
-        gold_answer=str(source.get("gold_answer", "")).strip(),
-        split="validation",
-    )
-    if not problem.text or not problem.gold_answer:
-        raise ValueError("Evaluation row needs problem text and gold_answer")
+    key = source.get("id")
+    text = source.get("text", source.get("problem"))
+    answer = source.get("gold_answer")
+    if not isinstance(key, str) or not key.strip() or not isinstance(text, str) or not text.strip():
+        raise ValueError("Evaluation row needs a nonempty ID and question text")
+    if answer is None or not str(answer).strip():
+        raise ValueError("Evaluation row needs a gold_answer")
+    problem = Problem(id=key, text=text.strip(), gold_answer=str(answer).strip(), split="validation")
     return problem, public_graph, hidden_graph
 
 
@@ -399,43 +374,6 @@ def _parse_adapter(value: str) -> Tuple[str, str]:
 
 def _safe_label(label: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("_") or "adapter"
-
-
-def _load_resumable_results(
-    path: Path,
-    *,
-    label: str,
-    expected_ids: set[str],
-    retry_errors: bool,
-    backend: str,
-) -> Dict[str, Dict[str, Any]]:
-    rows = read_jsonl(path)
-    result: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
-        row_id = str(row.get("id", "")).strip()
-        if not row_id or row_id in result:
-            raise ValueError(f"Invalid or duplicate resumable result ID: {row_id!r}")
-        if row_id not in expected_ids:
-            raise ValueError(f"Saved result {row_id!r} is absent from evaluation data")
-        if str(row.get("adapter", "")) != label:
-            raise ValueError(
-                f"Saved result adapter mismatch for {row_id!r}: "
-                f"expected={label!r} actual={row.get('adapter')!r}"
-            )
-        # Older result files were generated exclusively with local_limited.
-        if row.get("execution_backend", "local_limited") != backend:
-            raise ValueError(f"Saved result execution backend mismatch for {row_id!r}")
-        if retry_errors and row.get("status") == "error":
-            continue
-        result[row_id] = row
-    return result
-
-
-def _write_json(path: Path, value: Dict[str, Any]) -> None:
-    path.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
 
 
 if __name__ == "__main__":

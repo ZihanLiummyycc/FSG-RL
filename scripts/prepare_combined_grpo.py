@@ -6,13 +6,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from copy import deepcopy
-import hashlib
 import json
 import math
 from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence
 
-from fsg_rl.datasets import check_training_record, read_jsonl, write_jsonl
+from fsg_rl.datasets import check_training_record, read_jsonl, sampling_key, write_jsonl
 from fsg_rl.decomposition import validate_function_graph
 from fsg_rl.schemas import FunctionGraph
 from fsg_rl.verifier_bundle import strip_private_implementations
@@ -212,7 +211,7 @@ def stratified_split(
     for row in rows:
         groups[(_source(row), str(_difficulty(row)))].append(row)
     for values in groups.values():
-        values.sort(key=lambda row: _stable_hash(str(row["id"]), seed))
+        values.sort(key=lambda row: sampling_key(str(row["id"]), seed))
 
     exact = {key: target * len(values) / len(rows) for key, values in groups.items()}
     quotas = {key: int(math.floor(value)) for key, value in exact.items()}
@@ -279,10 +278,6 @@ def _difficulty(row: Mapping[str, Any]) -> Any:
 
 def _family(row: Mapping[str, Any]) -> str:
     return "medium" if str(row.get("id", "")).startswith("medium_") else "omni"
-
-
-def _stable_hash(value: str, seed: int) -> str:
-    return hashlib.sha256(f"{seed}:{value}".encode("utf-8")).hexdigest()
 
 
 def _unique_by_id(rows: Sequence[Dict[str, Any]], label: str) -> Dict[str, Dict[str, Any]]:

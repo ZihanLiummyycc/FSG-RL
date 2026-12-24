@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Select, finalize, and cryptographically lock an executable evaluation set."""
+"""Select and finalize a held-out executable evaluation set."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
 from copy import deepcopy
-import hashlib
 import json
 from pathlib import Path
 import re
 import unicodedata
-from typing import Any, Dict, Iterable, Mapping, Sequence
+from typing import Any, Dict, Mapping, Sequence
 
+from fsg_rl.datasets import read_jsonl, sampling_key, write_jsonl
 from fsg_rl.decomposition import validate_function_graph
 from fsg_rl.schemas import FunctionGraph
 from fsg_rl.verifier_bundle import strip_private_implementations
@@ -59,53 +59,39 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "select":
-        medium = [
-            row
-            for path in args.medium_pool
-            for row in _read_jsonl(Path(path))
-        ]
         rows, audit = select_candidates(
-            medium,
-            _read_jsonl(Path(args.omni_holdout)),
+            _read_many(args.medium_pool),
+            read_jsonl(Path(args.omni_holdout).expanduser().resolve()),
             _read_many(args.exclude_jsonl),
             _read_many(args.existing_eval),
             medium_count=args.medium_candidates,
             omni_count=args.omni_candidates,
             seed=args.seed,
         )
-        output = Path(args.output)
-        _write_jsonl(output, rows)
-        audit["candidate_jsonl"] = str(output.expanduser().resolve())
-        audit["candidate_sha256"] = _sha256_file(output)
+        output = Path(args.output).expanduser().resolve()
+        write_jsonl(output, rows)
+        audit["candidate_jsonl"] = str(output)
         _write_json(Path(args.audit_output), audit)
         print(json.dumps(audit, ensure_ascii=False, indent=2))
     elif args.command == "build-candidates":
         rows = build_verifier_candidates(
-            _read_jsonl(Path(args.teacher_master))
+            read_jsonl(Path(args.teacher_master).expanduser().resolve())
         )
-        _write_jsonl(Path(args.output), rows)
+        write_jsonl(Path(args.output).expanduser().resolve(), rows)
         print(json.dumps(_row_summary(rows), ensure_ascii=False, indent=2))
     else:
         rows, audit = finalize_locked_eval(
-            _read_jsonl(Path(args.selected_raw)),
-            _read_jsonl(Path(args.accepted)),
+            read_jsonl(Path(args.selected_raw).expanduser().resolve()),
+            read_jsonl(Path(args.accepted).expanduser().resolve()),
             _read_many(args.exclude_jsonl),
             _read_many(args.existing_eval),
             medium_target=args.medium_target,
             omni_target=args.omni_target,
             seed=args.seed,
         )
-        output = Path(args.output)
-        _write_jsonl(output, rows)
-        audit.update(
-            {
-                "locked_jsonl": str(output.expanduser().resolve()),
-                "locked_jsonl_sha256": _sha256_file(output),
-                "locked_ids_sha256": _sha256_text(
-                    "\n".join(str(row["id"]) for row in rows) + "\n"
-                ),
-            }
-        )
+        output = Path(args.output).expanduser().resolve()
+        write_jsonl(output, rows)
+        audit["locked_jsonl"] = str(output)
         _write_json(Path(args.audit_output), audit)
         print(json.dumps(audit, ensure_ascii=False, indent=2))
 
@@ -398,7 +384,7 @@ def _stratified_select(
             values.append(str(value))
         groups[tuple(values)].append(row)
     for values in groups.values():
-        values.sort(key=lambda row: (_stable_hash(str(row["id"]), seed), str(row["id"])))
+        values.sort(key=lambda row: (sampling_key(str(row["id"]), seed), str(row["id"])))
     exact = {key: count * len(values) / len(rows) for key, values in groups.items()}
     quotas = {key: min(len(groups[key]), int(value)) for key, value in exact.items()}
     remaining = count - sum(quotas.values())
@@ -413,7 +399,7 @@ def _stratified_select(
         quotas[key] += 1
         remaining -= 1
     selected = [row for key, values in groups.items() for row in values[: quotas[key]]]
-    return sorted(selected, key=lambda row: _stable_hash(str(row["id"]), seed + 17))
+    return sorted(selected, key=lambda row: sampling_key(str(row["id"]), seed + 17))
 
 
 def _validate_executable_record(row: Mapping[str, Any]) -> None:
@@ -442,7 +428,7 @@ def _identity_sets(rows: Sequence[Mapping[str, Any]]) -> tuple[set[str], set[str
         ids.update(_possible_problem_ids(row))
         text = _problem_text(row)
         if text:
-            texts.add(_normalized_problem_hash(text))
+            texts.add(_normalized_problem(text))
     return ids, texts
 
 
@@ -504,13 +490,12 @@ def _is_forbidden(
     if _possible_problem_ids(row) & forbidden_ids:
         return True
     text = _problem_text(row)
-    return bool(text and _normalized_problem_hash(text) in forbidden_texts)
+    return bool(text and _normalized_problem(text) in forbidden_texts)
 
 
-def _normalized_problem_hash(text: str) -> str:
+def _normalized_problem(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", text).lower()
-    normalized = re.sub(r"\W+", "", normalized, flags=re.UNICODE)
-    return _sha256_text(normalized)
+    return re.sub(r"\W+", "", normalized, flags=re.UNICODE)
 
 
 def _unique(
@@ -550,8 +535,8 @@ def _unique_pool(
         previous = result[row_id]
 
         same_problem = (
-            _normalized_problem_hash(_problem_text(previous))
-            == _normalized_problem_hash(_problem_text(row))
+            _normalized_problem(_problem_text(previous))
+            == _normalized_problem(_problem_text(row))
         )
         same_answer = (
             str(previous.get("gold_answer", "")).strip()
@@ -619,25 +604,7 @@ def _contains_forbidden_key(value: Any, forbidden: set[str]) -> bool:
 
 
 def _read_many(paths: Sequence[str]) -> list[Dict[str, Any]]:
-    return [row for path in paths for row in _read_jsonl(Path(path))]
-
-
-def _read_jsonl(path: Path) -> list[Dict[str, Any]]:
-    path = path.expanduser().resolve()
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    with path.open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
-
-
-def _write_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
-    path = path.expanduser().resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        for row in rows:
-            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-    temporary.replace(path)
+    return [row for path in paths for row in read_jsonl(Path(path).expanduser().resolve())]
 
 
 def _write_json(path: Path, value: Mapping[str, Any]) -> None:
@@ -648,22 +615,6 @@ def _write_json(path: Path, value: Mapping[str, Any]) -> None:
         json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     temporary.replace(path)
-
-
-def _stable_hash(value: str, seed: int) -> str:
-    return _sha256_text(f"{seed}:{value}")
-
-
-def _sha256_text(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.expanduser().resolve().open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 if __name__ == "__main__":
